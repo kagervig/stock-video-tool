@@ -17,11 +17,11 @@ generated on the fly (see `tests/conftest.py`); they auto-skip if those binaries
 aren't on `PATH`. All other tests are pure and need no external tools or network
 (OpenRouter calls are exercised through an in-memory mock transport).
 
-**Total: 99 tests (plus 2 skipped placeholders).**
+**Total: 193 tests (plus 16 skipped placeholders).**
 
 ---
 
-## tests/test_config.py — settings & model-list cache (4)
+## tests/test_config.py — settings & model-list cache (10, +3 skipped)
 
 Covers the on-disk model cache that keeps the Settings dropdowns populated
 between sessions.
@@ -35,6 +35,24 @@ between sessions.
   same models.
 - **test_load_cached_models_returns_empty_when_missing** — loading a cache file
   that doesn't exist returns an empty list instead of erroring.
+- **test_settings_default_marketplace_is_envato** — a fresh install starts in
+  Envato mode.
+- **test_marketplace_round_trips_through_save_and_load** — the chosen marketplace
+  survives a restart.
+- **test_settings_default_excluded_keywords_is_empty** — no keywords are filtered
+  out by default.
+- **test_excluded_keywords_round_trip_through_save_and_load** — the
+  excluded-keyword list survives a restart.
+- **test_resolve_section_errors_when_model_missing** — an AI step with no model
+  gives a "set a model" message.
+- **test_resolve_section_errors_when_key_missing** — an AI step with no API key
+  gives a "set the key" message.
+- **test_resolve_section_returns_model_and_key_when_valid** — a configured step
+  returns its model and key.
+- **test_app_data_folder_is_not_the_real_one_during_tests** — tests use a
+  throwaway folder, never your real library or settings.
+- **test_load_uses_defaults_when_settings_file_is_damaged** — an unreadable
+  settings file falls back to defaults instead of stopping the app from opening.
 
 ---
 
@@ -92,7 +110,7 @@ between sessions.
 
 ---
 
-## tests/test_library.py — local persistence of AI fields (9)
+## tests/test_library.py — local persistence of AI fields (10)
 
 Covers saving/reloading generated text fields keyed by filename.
 
@@ -115,10 +133,12 @@ Covers saving/reloading generated text fields keyed by filename.
   "nothing to save".
 - **test_has_data_true_when_any_field_present** — any non-empty field counts as
   worth saving.
+- **test_saving_after_damage_keeps_the_damaged_original** — if the library file is
+  damaged, it is kept as a backup rather than overwritten by the next save.
 
 ---
 
-## tests/test_openrouter.py — AI client: prompts, parsing, HTTP (39)
+## tests/test_openrouter.py — AI client: prompts, parsing, HTTP (43)
 
 ### Prompt builders (pure)
 
@@ -211,10 +231,18 @@ Covers saving/reloading generated text fields keyed by filename.
   filter keeps vision models at any price but drops generators.
 - **test_filter_models_text_excludes_image_generators** — the text filter keeps
   text models and drops image/audio generators.
+- **test_filter_tags_removes_exact_matches_case_insensitively** — excluded
+  keywords are dropped whatever their capitalization.
+- **test_filter_tags_preserves_order_of_kept_keywords** — the remaining keywords
+  stay in order.
+- **test_filter_tags_keeps_keywords_that_only_contain_a_blocked_word** — excluding
+  "4K" keeps "4K drone shot".
+- **test_filter_tags_is_a_noop_with_an_empty_blocklist** — nothing is removed when
+  the list is empty.
 
 ---
 
-## tests/test_csv_export.py — Envato CSV writer (11)
+## tests/test_csv_export.py — Envato & Shutterstock CSV writers (24, +4 skipped)
 
 - **test_columns_match_the_envato_header_in_order** — the first seven columns and
   the last column are exactly right, and there are 25 columns total.
@@ -237,6 +265,38 @@ Covers saving/reloading generated text fields keyed by filename.
   correctly, keeping comma-containing keywords in a single cell.
 - **test_write_csv_writes_header_only_for_empty_list** — exporting no items writes
   just the header row.
+- **test_shutterstock_columns_match_the_template_header_in_order** — the
+  Shutterstock columns match its template.
+- **test_shutterstock_row_puts_the_title_in_the_description_column** —
+  Shutterstock has no Title column, so the title goes in Description.
+- **test_shutterstock_row_maps_keywords_into_the_keywords_column** — keywords are
+  carried across.
+- **test_shutterstock_row_description_column_falls_back_to_description_when_no_tit
+  le** — an untitled clip uses its description.
+- **test_shutterstock_row_uses_original_filename_even_when_processed** —
+  Shutterstock takes H265, so it always gets the original file.
+- **test_shutterstock_row_maps_envato_category_to_shutterstock** — the category is
+  translated.
+- **test_shutterstock_row_leaves_category_blank_when_unmapped** — categories with
+  no Shutterstock equivalent (e.g. Time Lapse) are left blank.
+- **test_shutterstock_row_defaults_flag_columns_to_no** — Editorial, Mature
+  content, and illustration are "no".
+- **test_write_csv_uses_shutterstock_columns_when_given_that_format** — the file
+  uses the Shutterstock header.
+- **test_shutterstock_categories_are_the_distinct_map_targets_sorted** — the
+  dropdown list has no repeats and is alphabetical.
+- **test_every_shutterstock_category_maps_back_to_envato** — every Shutterstock
+  category can be translated back.
+- **test_forbidden_shutterstock_chars_empty_for_clean_text** — ordinary text is
+  accepted.
+- **test_forbidden_shutterstock_chars_lists_present_chars_in_rule_order** —
+  reports which of < > / & appear.
+- **test_over_limit_report_empty_when_all_within_limit** — *(skipped)*
+  placeholder.
+- **test_over_limit_report_lists_clips_over_the_limit** — *(skipped)* placeholder.
+- **test_incomplete_report_empty_when_all_complete** — *(skipped)* placeholder.
+- **test_incomplete_report_lists_missing_fields_per_clip** — *(skipped)*
+  placeholder.
 
 ---
 
@@ -269,7 +329,7 @@ Covers saving/reloading generated text fields keyed by filename.
 
 ---
 
-## tests/test_queue.py — convert/strip-audio queue (5)
+## tests/test_queue.py — convert/strip-audio queue (10)
 
 - **test_output_path_for_convert_is_mov** — a convert job writes to
   `converted/<name>.mov`.
@@ -281,11 +341,164 @@ Covers saving/reloading generated text fields keyed by filename.
   real HEVC clip produces a muted H264 output.
 - **test_process_item_strips_audio_from_h264** **[ffmpeg]** — processing a real
   H264+audio clip produces an output with no audio.
+- **test_output_path_avoids_a_sibling_clip_with_the_same_stem** — `clip.mp4` next
+  to `clip.mov` converts to `clip_mp4.mov`, so neither overwrites the other.
+- **test_existing_output_finds_a_previous_conversion** — a file converted in an
+  earlier session is recognized.
+- **test_existing_output_ignores_one_older_than_the_source** — an outdated
+  conversion isn't reused.
+- **test_existing_output_none_when_clip_needs_no_processing** — clips that need no
+  processing don't look for one.
+- **test_cancelled_queue_does_not_start_the_remaining_clips** **[ffmpeg]** —
+  cancelling stops the queue before the next clip.
 
+---
 
-## tests/test_models.py — VideoItem derived properties (2)
+## tests/test_models.py — VideoItem derived properties (3)
 
 - **test_size_mb_reports_file_size_in_megabytes** — `size_mb` divides the on-disk
   byte size by 1024² to report megabytes.
 - **test_size_mb_is_none_when_file_missing** — `size_mb` returns None when the file
   can't be read (e.g. an unmounted external drive).
+- **test_two_clips_with_the_same_path_are_distinct** — the same file loaded twice
+  counts as two clips.
+
+---
+
+## tests/test_csv_import.py — reading marketplace CSVs back in (23)
+
+- **test_detect_format_recognizes_envato_header** — an Envato CSV is identified by
+  its columns.
+- **test_detect_format_recognizes_shutterstock_header** — a Shutterstock CSV is
+  identified by its columns.
+- **test_detect_format_returns_none_for_unknown_header** — other CSVs are not
+  recognized.
+- **test_read_csv_raises_on_unrecognized_header** — importing an unknown CSV gives
+  a clear error.
+- **test_read_csv_returns_format_and_rows** — reading returns the marketplace and
+  its rows.
+- **test_inverse_map_lists_all_envato_sources_for_a_shutterstock_category** — the
+  reverse category map lists every candidate.
+- **test_resolve_category_auto_resolves_single_candidate** — a category with one
+  match is translated automatically.
+- **test_resolve_category_uses_choice_for_ambiguous** — a category with several
+  matches uses your pick.
+- **test_resolve_category_blank_for_ambiguous_without_choice** — with no pick it
+  is left blank.
+- **test_resolve_category_blank_for_unmapped** — unknown categories are left
+  blank.
+- **test_choice_returns_single_candidate_for_unambiguous_category** — picking a
+  category with one match stores that match.
+- **test_choice_keeps_current_envato_when_it_still_fits** — switching marketplaces
+  keeps a specific pick such as Military.
+- **test_choice_falls_to_first_candidate_when_current_does_not_fit** — otherwise
+  the first match is used.
+- **test_choice_blank_for_unmapped_category** — an unknown choice is left blank.
+- **test_ambiguous_categories_omits_single_candidate_and_blank** — you are only
+  asked about categories that need a decision.
+- **test_item_from_envato_row_maps_all_fields** — every Envato field is read.
+- **test_item_from_shutterstock_row_reverse_maps_category** — a Shutterstock row
+  gets its Envato category.
+- **test_item_from_shutterstock_row_leaves_title_blank_by_default** — the missing
+  title is left blank.
+- **test_item_from_shutterstock_row_uses_description_as_title_when_asked** — or
+  filled from the description if chosen.
+- **test_blank_columns_become_none** — blank cells count as missing.
+- **test_envato_to_shutterstock_round_trip_preserves_clean_fields** — fields both
+  marketplaces support survive a round trip.
+- **test_blank_choice_keeps_a_category_shutterstock_cannot_show** — a Time Lapse
+  category isn't erased in Shutterstock mode.
+- **test_blank_choice_clears_a_category_shutterstock_can_show** — choosing blank
+  still clears an ordinary category.
+
+---
+
+## tests/test_storage.py — crash-safe JSON files (6)
+
+- **test_load_returns_empty_dict_when_missing** — a missing file is treated as
+  empty.
+- **test_write_then_load_round_trips** — saved data reads back the same.
+- **test_damaged_file_is_kept_as_a_backup** — an unreadable file is set aside with
+  its contents intact.
+- **test_non_object_json_counts_as_damaged** — valid JSON of the wrong kind is
+  also set aside.
+- **test_failed_write_leaves_the_previous_file_intact** — a failed save doesn't
+  harm the existing file.
+- **test_write_keeps_the_file_permissions** — saving doesn't loosen who can read
+  the file.
+
+---
+
+## tests/test_main_window.py — main window behaviour (offscreen) (14)
+
+- **test_navigating_to_untitled_clip_does_not_inherit_previous_title** — a clip
+  without a title doesn't show the last clip's.
+- **test_generated_titles_apply_to_a_clip_that_is_not_on_screen** — AI titles land
+  on the right clip after you move on.
+- **test_duplicate_filename_rows_are_painted_red** — clips sharing a filename are
+  highlighted.
+- **test_unique_filename_rows_are_not_painted_red** — other clips are not.
+- **test_title_with_forbidden_chars_is_flagged_in_shutterstock_mode** — a title
+  with & is highlighted for Shutterstock.
+- **test_title_with_forbidden_chars_is_not_flagged_in_envato_mode** — but not for
+  Envato.
+- **test_queue_selected_queues_every_selected_processable_clip** — one click
+  queues all selected clips that need work.
+- **test_queue_selected_skips_clips_that_need_no_processing** — clips that need no
+  work are left out.
+- **test_import_csv_updates_the_clip_on_screen** — importing a CSV updates the
+  open clip too.
+- **test_saving_settings_keeps_the_shown_clips_category** — saving Settings
+  doesn't blank the open clip's category.
+- **test_browsing_in_shutterstock_mode_keeps_an_unmapped_category** — viewing a
+  Time Lapse clip in Shutterstock mode keeps its category.
+- **test_window_reports_a_damaged_library** — you are told if the saved metadata
+  couldn't be loaded.
+- **test_probed_clip_picks_up_its_existing_converted_file** — re-adding a
+  converted clip exports the converted filename.
+- **test_queue_selected_skips_already_processed_clips** — finished clips aren't
+  converted again.
+
+---
+
+## tests/test_presentation.py — display text & drop filtering (21)
+
+- **test_is_video_true_for_known_suffix** — video files are recognized.
+- **test_is_video_false_for_non_video** — other files are not.
+- **test_is_video_is_case_insensitive** — `.MP4` counts as `.mp4`.
+- **test_split_new_paths_drops_non_video_files** — non-video files are ignored on
+  drop.
+- **test_split_new_paths_flags_paths_matching_an_existing_filename** — a filename
+  already in the list is a duplicate.
+- **test_split_new_paths_flags_repeats_within_the_same_batch** — so is one
+  repeated within a drop.
+- **test_duplicate_filenames_empty_when_all_unique** — unique names report no
+  duplicates.
+- **test_duplicate_filenames_lists_names_shared_by_more_than_one_clip** — shared
+  names are listed.
+- **test_row_label_shows_analyzing_before_probe** — *(not written yet, fails)*
+- **test_row_label_marks_description_title_tags** — *(not written yet, fails)*
+- **test_row_label_shows_running_steps** — *(not written yet, fails)*
+- **test_row_label_marks_h265** — *(not written yet, fails)*
+- **test_row_label_marks_audio_when_not_h265** — *(not written yet, fails)*
+- **test_row_label_shows_convert_status_glyph** — *(not written yet, fails)*
+- **test_row_label_plain_name_when_no_marks** — *(not written yet, fails)*
+- **test_queue_summary_empty_when_nothing_queued** — *(not written yet, fails)*
+- **test_queue_summary_counts_converts_and_strips** — *(not written yet, fails)*
+- **test_tag_count_gray_below_target** — *(not written yet, fails)*
+- **test_tag_count_green_at_target** — *(not written yet, fails)*
+- **test_tag_count_amber_past_target_within_limit** — *(not written yet, fails)*
+- **test_tag_count_red_and_remove_n_over_limit** — *(not written yet, fails)*
+
+---
+
+## tests/test_ui_smoke.py — refactor placeholders (0, +7 skipped)
+
+- **test_video_list_panel_constructs** — *(skipped)* placeholder.
+- **test_video_list_panel_set_rows_populates_list** — *(skipped)* placeholder.
+- **test_video_list_panel_set_queue_summary_updates_label** — *(skipped)*
+  placeholder.
+- **test_detail_panel_constructs** — *(skipped)* placeholder.
+- **test_detail_panel_show_item_populates_editors** — *(skipped)* placeholder.
+- **test_detail_panel_show_none_clears_and_disables** — *(skipped)* placeholder.
+- **test_detail_panel_read_into_commits_editor_text** — *(skipped)* placeholder.

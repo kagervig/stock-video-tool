@@ -6,21 +6,7 @@ core tests. Run with the offscreen platform so no display is needed:
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
-
-import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-
-@pytest.fixture(scope="session")
-def qapp():
-    """A single QApplication for the test session."""
-    from PySide6.QtWidgets import QApplication
-
-    app = QApplication.instance() or QApplication([])
-    yield app
 
 
 def test_navigating_to_untitled_clip_does_not_inherit_previous_title(qapp):
@@ -146,3 +132,114 @@ def test_queue_selected_skips_clips_that_need_no_processing(qapp):
     window._queue_selected()
 
     assert clean.convert_status == ConvertStatus.NONE
+
+
+# ---- metadata is never lost ----------------------------------------------
+
+def _window(*items, marketplace="Envato"):
+    """A MainWindow loaded with `items`, showing the first."""
+    from stock_video_tool.ui.main_window import MainWindow
+
+    window = MainWindow()
+    window.marketplace_combo.setCurrentText(marketplace)
+    window.items = list(items)
+    window._rebuild_list()
+    window.list.setCurrentRow(0)
+    return window
+
+
+def _clip(name, **fields):
+    from stock_video_tool.core.models import VideoItem
+
+    return VideoItem(path=Path("/videos") / name, **fields)
+
+
+def test_import_csv_updates_the_clip_on_screen(qapp, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    from stock_video_tool.core import csv_export
+
+    source = tmp_path / "import.csv"
+    csv_export.write_csv([_clip("a.mp4", title="Imported")], source)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(source), ""))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    shown = _clip("a.mp4", title="Old")
+    window = _window(shown)
+
+    window._import_csv()
+
+    assert shown.title == "Imported"
+
+
+def test_saving_settings_keeps_the_shown_clips_category(qapp, monkeypatch):
+    from stock_video_tool.ui import main_window
+
+    class AcceptedDialog:
+        def __init__(self, *args):
+            pass
+
+        def exec(self):
+            return True
+
+    monkeypatch.setattr(main_window, "SettingsDialog", AcceptedDialog)
+    shown = _clip("a.mp4", title="T", category="Nature")
+    window = _window(shown, _clip("b.mp4"))
+
+    window._open_settings()
+    window.list.setCurrentRow(1)
+
+    assert shown.category == "Nature"
+
+
+def test_browsing_in_shutterstock_mode_keeps_an_unmapped_category(qapp):
+    shown = _clip("a.mp4", title="T", category="Time Lapse")
+    window = _window(shown, _clip("b.mp4"), marketplace="Shutterstock")
+
+    window.list.setCurrentRow(1)
+
+    assert shown.category == "Time Lapse"
+
+
+def test_window_reports_a_damaged_library(qapp):
+    from stock_video_tool.core.library import LIBRARY_PATH
+
+    LIBRARY_PATH.parent.mkdir(parents=True)
+    LIBRARY_PATH.write_text("{ damaged")
+
+    assert "damaged" in _window().statusBar().currentMessage()
+
+
+# ---- processed files are recognized after a restart ----------------------
+
+def _probe_result(codec="hevc", has_audio=False, duration=10.0):
+    from stock_video_tool.core.ffmpeg import ProbeResult
+
+    return ProbeResult(
+        codec=codec, duration=duration, width=3840, height=2160, has_audio=has_audio
+    )
+
+
+def test_probed_clip_picks_up_its_existing_converted_file(qapp, tmp_path):
+    from stock_video_tool.core.models import VideoItem
+
+    clip = VideoItem(path=tmp_path / "clip.mp4")
+    clip.path.write_bytes(b"source")
+    (tmp_path / "converted").mkdir()
+    (tmp_path / "converted" / "clip.mov").write_bytes(b"output")
+    window = _window(clip)
+
+    window._on_probe_finished(clip, _probe_result(), [])
+
+    assert clip.export_filename == "clip.mov"
+
+
+def test_queue_selected_skips_already_processed_clips(qapp):
+    from stock_video_tool.core.models import ConvertStatus
+
+    clip = _clip("a.mp4", codec="hevc", convert_status=ConvertStatus.DONE)
+    window = _window(clip)
+    window.list.selectAll()
+
+    window._queue_selected()
+
+    assert clip.convert_status is ConvertStatus.DONE

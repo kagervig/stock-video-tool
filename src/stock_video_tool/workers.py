@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, Signal
 
 from .core import ffmpeg
 from .core.models import QueueOp, VideoItem
+from .core.presentation import is_video
 
 CACHE_DIR = Path.home() / "Library" / "Caches" / "StockVideoTool"
 
@@ -27,10 +29,40 @@ def cache_dir_for(path: Path) -> Path:
 
 def output_path_for(item: VideoItem) -> Path:
     """Where a processed clip is written (convert -> .mov, strip -> same ext)."""
-    out_dir = item.path.parent / "converted"
-    if item.queue_op is QueueOp.CONVERT:
-        return out_dir / f"{item.path.stem}.mov"
-    return out_dir / f"{item.path.stem}{item.path.suffix}"
+    return _output_path(item.path, item.queue_op)
+
+
+def existing_output(item: VideoItem) -> Path | None:
+    """The clip's processed file from an earlier session, if still up to date."""
+    if item.planned_op is QueueOp.NONE:
+        return None
+    out = _output_path(item.path, item.planned_op)
+    try:
+        is_current = out.stat().st_mtime >= item.path.stat().st_mtime
+    except OSError:
+        return None
+    return out if is_current else None
+
+
+def _output_path(source: Path, op: QueueOp) -> Path:
+    out_dir = source.parent / "converted"
+    if op is not QueueOp.CONVERT:
+        return out_dir / source.name
+    if source.suffix.lower() != ".mov" and _has_same_stem_sibling(source):
+        # clip.mp4 beside clip.mov would otherwise share converted/clip.mov.
+        return out_dir / f"{source.stem}_{source.suffix[1:]}.mov"
+    return out_dir / f"{source.stem}.mov"
+
+
+def _has_same_stem_sibling(source: Path) -> bool:
+    if not source.parent.is_dir():
+        return False
+    return any(
+        path.name != source.name
+        and path.stem.lower() == source.stem.lower()
+        and is_video(path)
+        for path in source.parent.iterdir()
+    )
 
 
 def process_item(item: VideoItem) -> Path:
@@ -59,9 +91,16 @@ class QueueWorker(QRunnable):
         super().__init__()
         self.items = items
         self.signals = QueueSignals()
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        """Stop before the next clip starts."""
+        self._cancelled.set()
 
     def run(self) -> None:
         for item in self.items:
+            if self._cancelled.is_set():
+                break
             self.signals.item_started.emit(item)
             try:
                 out = process_item(item)

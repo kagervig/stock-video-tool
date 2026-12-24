@@ -7,11 +7,11 @@ file by the same name restores its description, titles, tags, and category.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from .config import APP_SUPPORT_DIR
 from .models import Stage, VideoItem
+from .storage import load_json, write_json
 
 LIBRARY_PATH = APP_SUPPORT_DIR / "library.json"
 
@@ -57,12 +57,10 @@ def _stage_for(item: VideoItem) -> Stage:
 class Library:
     def __init__(self, path: Path | str = LIBRARY_PATH) -> None:
         self.path = Path(path)
-        self._data: dict[str, dict] = {}
-        if self.path.exists():
-            try:
-                self._data = json.loads(self.path.read_text())
-            except json.JSONDecodeError:
-                self._data = {}
+        self._data: dict[str, dict]
+        # Where an unreadable library was moved to, or None if it loaded fine.
+        self.damaged_backup: Path | None
+        self._data, self.damaged_backup = load_json(self.path)
 
     def lookup(self, filename: str) -> dict | None:
         return self._data.get(filename)
@@ -72,5 +70,4 @@ class Library:
         self.save()
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._data, indent=2))
+        write_json(self.path, self._data)

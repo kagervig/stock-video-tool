@@ -17,3 +17,8 @@ def test_size_mb_reports_file_size_in_megabytes(tmp_path):
 def test_size_mb_is_none_when_file_missing():
     item = VideoItem(path=Path("/videos/does-not-exist.mp4"))
     assert item.size_mb is None
+
+
+def test_two_clips_with_the_same_path_are_distinct():
+    path = Path("/videos/clip.mp4")
+    assert VideoItem(path=path) != VideoItem(path=path)

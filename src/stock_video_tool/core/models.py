@@ -50,9 +50,13 @@ class QueueOp(str, Enum):
     STRIP_AUDIO = "strip_audio"  # lossless -c:v copy -an, keeps container
 
 
-@dataclass
+@dataclass(eq=False)
 class VideoItem:
-    """One dropped video and everything we derive from it."""
+    """One dropped video and everything we derive from it.
+
+    Compared by identity, since the same file can be loaded twice and list
+    lookups must find the exact clip.
+    """
 
     path: Path
 

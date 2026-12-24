@@ -70,3 +70,11 @@ def test_has_data_false_for_all_empty():
 
 def test_has_data_true_when_any_field_present():
     assert lib.has_data({"description": "x", "title_candidates": []}) is True
+
+
+def test_saving_after_damage_keeps_the_damaged_original(tmp_path):
+    path = tmp_path / "library.json"
+    path.write_text('{"old.mp4": {"title": "Keep')
+    store = lib.Library(path=path)
+    store.record("clip.mp4", {"title": "Sunset 4K"})
+    assert "old.mp4" in store.damaged_backup.read_text()

@@ -2,17 +2,44 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
+
+# The app resolves its data paths from HOME at import time, so HOME has to point
+# at a throwaway folder before any test module imports the app. Otherwise tests
+# that build a MainWindow write to the user's real library, stats, and settings.
+_TEST_HOME = Path(tempfile.mkdtemp(prefix="stock-video-tool-tests-"))
+os.environ["HOME"] = str(_TEST_HOME)
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 requires_ffmpeg = pytest.mark.skipif(
     not HAS_FFMPEG, reason="ffmpeg/ffprobe not available on PATH"
 )
+
+
+def pytest_unconfigure() -> None:
+    shutil.rmtree(_TEST_HOME, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def clean_app_data():
+    """Start every test with no saved library, stats, or settings."""
+    shutil.rmtree(_TEST_HOME / "Library", ignore_errors=True)
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """A single QApplication for the test session."""
+    from PySide6.QtWidgets import QApplication
+
+    yield QApplication.instance() or QApplication([])
 
 
 def _run(cmd: list[str]) -> None:

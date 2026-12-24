@@ -44,7 +44,7 @@ from ..core.config import Settings
 from ..core.library import Library
 from ..core.stats import Stats
 from ..core.models import CATEGORIES, ConvertStatus, QueueOp, Stage, VideoItem
-from ..workers import CallWorker, ProbeWorker, QueueWorker
+from ..workers import CallWorker, ProbeWorker, QueueWorker, existing_output
 from .import_dialog import ReverseMappingDialog
 from .settings_dialog import SettingsDialog
 from .widgets import DropList, TagsEdit
@@ -102,6 +102,11 @@ class MainWindow(QMainWindow):
 
         self._show_detail(None)
         self.statusBar().showMessage("Drop video files to begin")
+        if self.library.damaged_backup:
+            self.statusBar().showMessage(
+                "Your saved metadata file was damaged and couldn't be loaded. "
+                f"It was kept as {self.library.damaged_backup}"
+            )
 
     def _begin_busy(self) -> None:
         self._inflight += 1
@@ -424,6 +429,10 @@ class MainWindow(QMainWindow):
         item.has_audio = result.has_audio
         item.thumbnails = list(thumbs)
         item.stage = Stage.THUMBS_READY
+        output = existing_output(item)
+        if output:
+            item.output_path = output
+            item.convert_status = ConvertStatus.DONE
         idx = self.items.index(item)
         self._refresh_row(idx)
         if self._current() is item:
@@ -483,6 +492,8 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self._flush(self._shown_item)
+        if self._queue_worker:
+            self._queue_worker.cancel()
         self.pool.clear()           # drop queued-but-not-started work
         ffmpeg.terminate_all()      # kill running ffmpeg/ffprobe children
         self.pool.waitForDone(3000)  # bounded wait so close stays prompt
@@ -870,8 +881,8 @@ class MainWindow(QMainWindow):
             item = self.items[row]
             if item.planned_op is QueueOp.NONE:
                 continue  # not H265 and no audio — nothing to process
-            if item.convert_status == ConvertStatus.QUEUED:
-                continue  # already in the queue
+            if item.convert_status in (ConvertStatus.QUEUED, ConvertStatus.DONE):
+                continue  # already in the queue, or already processed
             item.queue_op = item.planned_op
             item.convert_status = ConvertStatus.QUEUED
             self._refresh_row(row)
@@ -881,7 +892,7 @@ class MainWindow(QMainWindow):
             self._show_detail(self._current())
         self.statusBar().showMessage(
             f"Queued {queued} video(s) for processing" if queued
-            else "Nothing to queue — selected clips need no processing"
+            else "Nothing to queue — selected clips are queued, done, or need no processing"
         )
 
     def _clear_files(self) -> None:
@@ -988,6 +999,8 @@ class MainWindow(QMainWindow):
                 self.marketplace = self.settings.marketplace
                 self.marketplace_combo.setCurrentText(self.marketplace)
                 self._populate_category_combo()
+                # Reselect the category, or the emptied dropdown would be saved.
+                self._show_detail(self._current())
             self.statusBar().showMessage("Settings saved")
 
     def _export_csv(self) -> None:
@@ -1129,9 +1142,11 @@ class MainWindow(QMainWindow):
             self._persist(target)
             matched += 1
 
-        self._rebuild_list()
+        # Load the imported values into the editors first: rebuilding the list
+        # commits whatever the editors hold back onto the shown clip.
         if self._shown_item in self.items:
             self._show_detail(self._shown_item)
+        self._rebuild_list()
         summary = f"Imported metadata into {matched} clip(s)"
         if unmatched:
             summary += f"; {len(unmatched)} CSV row(s) had no matching clip"

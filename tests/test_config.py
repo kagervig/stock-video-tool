@@ -93,3 +93,14 @@ def test_resolve_section_errors_when_key_missing():
 @pytest.mark.skip(reason="scaffold — implement during refactor")
 def test_resolve_section_returns_model_and_key_when_valid():
     raise NotImplementedError
+
+
+def test_app_data_folder_is_not_the_real_one_during_tests():
+    """Guards the HOME override in conftest that protects the user's library."""
+    assert "stock-video-tool-tests-" in str(config.APP_SUPPORT_DIR)
+
+
+def test_load_uses_defaults_when_settings_file_is_damaged():
+    config.SETTINGS_PATH.parent.mkdir(parents=True)
+    config.SETTINGS_PATH.write_text("{ damaged")
+    assert config.Settings.load() == config.Settings()

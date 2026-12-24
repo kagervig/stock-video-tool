@@ -161,3 +161,11 @@ def test_envato_to_shutterstock_round_trip_preserves_clean_fields(tmp_path):
     _, ss_rows = csv_import.read_csv(out)
     assert ss_rows[0]["Keywords"] == "forest, stream"
     assert ss_rows[0]["Categories"] == "Nature"
+
+
+def test_blank_choice_keeps_a_category_shutterstock_cannot_show():
+    assert csv_import.envato_for_shutterstock_choice("", "Time Lapse") == "Time Lapse"
+
+
+def test_blank_choice_clears_a_category_shutterstock_can_show():
+    assert csv_import.envato_for_shutterstock_choice("", "Nature") == ""

@@ -6,10 +6,10 @@ and speed of different models/services over time, even across sessions.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from .config import APP_SUPPORT_DIR
+from .storage import load_json, write_json
 
 STATS_PATH = APP_SUPPORT_DIR / "stats.json"
 
@@ -24,12 +24,8 @@ def _key(model: str, query_type: str) -> str:
 class Stats:
     def __init__(self, path: Path | str = STATS_PATH) -> None:
         self.path = Path(path)
-        self._data: dict[str, dict] = {}
-        if self.path.exists():
-            try:
-                self._data = json.loads(self.path.read_text())
-            except json.JSONDecodeError:
-                self._data = {}
+        self._data: dict[str, dict]
+        self._data, _ = load_json(self.path)
 
     def _entry(self, model: str, query_type: str) -> dict:
         return self._data.setdefault(
@@ -67,8 +63,7 @@ class Stats:
         return out
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._data, indent=2))
+        write_json(self.path, self._data)
 
 
 def _summarize(model: str, query_type: str, entry: dict) -> dict:

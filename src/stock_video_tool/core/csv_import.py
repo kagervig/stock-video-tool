@@ -105,7 +105,14 @@ def envato_for_shutterstock_choice(
     Shutterstock category, so switching marketplaces doesn't discard a specific
     pick (e.g. Kids vs People, which share the Shutterstock "People"). Otherwise
     falls to the first candidate; returns "" for an unmapped category.
+
+    Envato categories with no Shutterstock equivalent (e.g. Time Lapse) show as
+    blank, so a blank choice keeps them instead of clearing them.
     """
+    if not shutterstock_category and current_envato not in (
+        csv_export.ENVATO_TO_SHUTTERSTOCK_CATEGORY
+    ):
+        return current_envato or ""
     candidates = SHUTTERSTOCK_TO_ENVATO.get(shutterstock_category, [])
     if not candidates:
         return ""

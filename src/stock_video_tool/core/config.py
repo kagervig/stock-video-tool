@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, TypeVar
 
+from .storage import load_json, write_json
+
 T = TypeVar("T")
 
 
@@ -64,9 +66,7 @@ class Settings:
 
     @classmethod
     def load(cls) -> "Settings":
-        if not SETTINGS_PATH.exists():
-            return cls()
-        data = json.loads(SETTINGS_PATH.read_text())
+        data, _ = load_json(SETTINGS_PATH)
         return cls(
             keys=_build(Keys, data.get("keys", {})),
             description=_build(SectionConfig, data.get("description", {})),
@@ -78,8 +78,7 @@ class Settings:
         )
 
     def save(self) -> None:
-        APP_SUPPORT_DIR.mkdir(parents=True, exist_ok=True)
-        SETTINGS_PATH.write_text(json.dumps(asdict(self), indent=2))
+        write_json(SETTINGS_PATH, asdict(self))
 
 
 @dataclass

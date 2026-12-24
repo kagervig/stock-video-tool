@@ -13,22 +13,9 @@ behaviour (see .claude/rules/testing.md).
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 pytestmark = pytest.mark.skip(reason="scaffold — implement during refactor")
-
-
-@pytest.fixture(scope="session")
-def qapp():
-    """A single QApplication for the test session."""
-    from PySide6.QtWidgets import QApplication
-
-    app = QApplication.instance() or QApplication([])
-    yield app
 
 
 # ---- VideoListPanel -----------------------------------------------------
