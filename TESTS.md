@@ -17,7 +17,7 @@ generated on the fly (see `tests/conftest.py`); they auto-skip if those binaries
 aren't on `PATH`. All other tests are pure and need no external tools or network
 (OpenRouter calls are exercised through an in-memory mock transport).
 
-**Total: 193 tests (plus 16 skipped placeholders).**
+**Total: 259 tests (plus 12 skipped placeholders).**
 
 ---
 
@@ -43,11 +43,11 @@ between sessions.
   out by default.
 - **test_excluded_keywords_round_trip_through_save_and_load** — the
   excluded-keyword list survives a restart.
-- **test_resolve_section_errors_when_model_missing** — an AI step with no model
+- **test_resolve_section_errors_when_model_missing** — *(skipped, not written yet)* an AI step with no model
   gives a "set a model" message.
-- **test_resolve_section_errors_when_key_missing** — an AI step with no API key
+- **test_resolve_section_errors_when_key_missing** — *(skipped, not written yet)* an AI step with no API key
   gives a "set the key" message.
-- **test_resolve_section_returns_model_and_key_when_valid** — a configured step
+- **test_resolve_section_returns_model_and_key_when_valid** — *(skipped, not written yet)* a configured step
   returns its model and key.
 - **test_app_data_folder_is_not_the_real_one_during_tests** — tests use a
   throwaway folder, never your real library or settings.
@@ -56,7 +56,7 @@ between sessions.
 
 ---
 
-## tests/test_ffmpeg.py — ffprobe parsing, command builders, real runs (21)
+## tests/test_ffmpeg.py — ffprobe parsing, command builders, real runs (28)
 
 ### ffprobe JSON parsing (pure)
 
@@ -107,10 +107,22 @@ between sessions.
   neither a partial output file nor a leftover temp file (atomic write).
 - **test_terminate_all_is_a_noop_when_nothing_running** — calling the shutdown
   process-killer with nothing running doesn't error.
+- **test_parse_progress_reports_the_fraction_complete** — progress is read from
+  ffmpeg's output.
+- **test_parse_progress_never_exceeds_one** — progress stops at 100%.
+- **test_parse_progress_ignores_other_lines** — unrelated output is ignored.
+- **test_parse_progress_none_when_duration_is_unknown** — no percentage is shown
+  without a known length.
+- **test_convert_reports_progress_up_to_completion** **[ffmpeg]** — a real
+  conversion reports progress to the end.
+- **test_monitored_failure_includes_ffmpegs_message** **[ffmpeg]** — a failed
+  conversion still explains why.
+- **test_cancelled_conversion_leaves_no_files** **[ffmpeg]** — cancelling leaves
+  no partial file.
 
 ---
 
-## tests/test_library.py — local persistence of AI fields (10)
+## tests/test_library.py — local persistence of AI fields (12)
 
 Covers saving/reloading generated text fields keyed by filename.
 
@@ -135,10 +147,14 @@ Covers saving/reloading generated text fields keyed by filename.
   worth saving.
 - **test_saving_after_damage_keeps_the_damaged_original** — if the library file is
   damaged, it is kept as a backup rather than overwritten by the next save.
+- **test_apply_fields_restores_export_dates** — when and where a clip was exported
+  survives a restart.
+- **test_apply_fields_without_export_dates_keeps_the_existing_ones** — importing a
+  CSV doesn't erase export dates.
 
 ---
 
-## tests/test_openrouter.py — AI client: prompts, parsing, HTTP (43)
+## tests/test_openrouter.py — AI client: prompts, parsing, HTTP (49)
 
 ### Prompt builders (pure)
 
@@ -239,10 +255,21 @@ Covers saving/reloading generated text fields keyed by filename.
   "4K" keeps "4K drone shot".
 - **test_filter_tags_is_a_noop_with_an_empty_blocklist** — nothing is removed when
   the list is empty.
+- **test_chat_retries_when_rate_limited** — a rate-limited request is tried again.
+- **test_chat_gives_up_after_the_last_retry** — it stops with an error after the
+  last attempt.
+- **test_chat_waits_as_long_as_the_server_asks** — the server's requested wait is
+  respected.
+- **test_chat_stops_waiting_when_the_app_is_closing** — a retry wait doesn't hold
+  up quitting.
+- **test_chat_raises_when_the_answer_is_empty** — an empty AI answer is reported
+  as an error.
+- **test_parse_tags_splits_one_keyword_per_line** — keywords listed one per line
+  are counted separately.
 
 ---
 
-## tests/test_csv_export.py — Envato & Shutterstock CSV writers (24, +4 skipped)
+## tests/test_csv_export.py — Envato & Shutterstock CSV writers (24)
 
 - **test_columns_match_the_envato_header_in_order** — the first seven columns and
   the last column are exactly right, and there are 25 columns total.
@@ -271,8 +298,7 @@ Covers saving/reloading generated text fields keyed by filename.
   Shutterstock has no Title column, so the title goes in Description.
 - **test_shutterstock_row_maps_keywords_into_the_keywords_column** — keywords are
   carried across.
-- **test_shutterstock_row_description_column_falls_back_to_description_when_no_tit
-  le** — an untitled clip uses its description.
+- **test_shutterstock_row_description_column_falls_back_to_description_when_no_title** — an untitled clip uses its description.
 - **test_shutterstock_row_uses_original_filename_even_when_processed** —
   Shutterstock takes H265, so it always gets the original file.
 - **test_shutterstock_row_maps_envato_category_to_shutterstock** — the category is
@@ -291,12 +317,6 @@ Covers saving/reloading generated text fields keyed by filename.
   accepted.
 - **test_forbidden_shutterstock_chars_lists_present_chars_in_rule_order** —
   reports which of < > / & appear.
-- **test_over_limit_report_empty_when_all_within_limit** — *(skipped)*
-  placeholder.
-- **test_over_limit_report_lists_clips_over_the_limit** — *(skipped)* placeholder.
-- **test_incomplete_report_empty_when_all_complete** — *(skipped)* placeholder.
-- **test_incomplete_report_lists_missing_fields_per_clip** — *(skipped)*
-  placeholder.
 
 ---
 
@@ -429,7 +449,7 @@ Covers saving/reloading generated text fields keyed by filename.
 
 ---
 
-## tests/test_main_window.py — main window behaviour (offscreen) (14)
+## tests/test_main_window.py — main window behaviour (offscreen) (27)
 
 - **test_navigating_to_untitled_clip_does_not_inherit_previous_title** — a clip
   without a title doesn't show the last clip's.
@@ -458,10 +478,35 @@ Covers saving/reloading generated text fields keyed by filename.
   converted clip exports the converted filename.
 - **test_queue_selected_skips_already_processed_clips** — finished clips aren't
   converted again.
+- **test_filter_hides_rows_that_do_not_match** — the list filter hides other
+  clips.
+- **test_select_all_leaves_out_filtered_rows** — hidden clips are never acted on.
+- **test_remove_selected_takes_the_clip_off_the_list** — Remove takes away only
+  the selected clips.
+- **test_removing_the_shown_clip_does_not_change_the_next_one** — removing the
+  open clip doesn't copy its text to the next.
+- **test_remove_selected_keeps_a_busy_clip** — a clip with work in progress can't
+  be removed.
+- **test_export_opens_the_first_problem_clip** — export jumps to the first clip
+  with a problem.
+- **test_export_is_not_written_while_problems_are_being_fixed** — choosing to fix
+  problems writes no CSV.
+- **test_export_records_the_marketplace_on_each_clip** — a successful export is
+  remembered.
+- **test_batch_fills_in_every_selected_clip** — batch AI completes all selected
+  clips.
+- **test_batch_sends_nothing_when_not_confirmed** — answering No makes no
+  requests.
+- **test_batch_keeps_a_title_the_user_wrote** — batch AI never replaces your own
+  text.
+- **test_cancelled_clip_goes_back_in_the_queue** — a cancelled conversion can be
+  run again.
+- **test_convert_progress_moves_the_bar** — the progress bar follows the
+  conversion.
 
 ---
 
-## tests/test_presentation.py — display text & drop filtering (21)
+## tests/test_presentation.py — display text, drop filtering & list filters (26)
 
 - **test_is_video_true_for_known_suffix** — video files are recognized.
 - **test_is_video_false_for_non_video** — other files are not.
@@ -489,6 +534,16 @@ Covers saving/reloading generated text fields keyed by filename.
 - **test_tag_count_green_at_target** — *(not written yet, fails)*
 - **test_tag_count_amber_past_target_within_limit** — *(not written yet, fails)*
 - **test_tag_count_red_and_remove_n_over_limit** — *(not written yet, fails)*
+- **test_export_summary_lists_each_marketplace_and_date** — shows where and when a
+  clip was exported.
+- **test_export_summary_empty_when_never_exported** — shows nothing for other
+  clips.
+- **test_needs_metadata_filter_matches_an_incomplete_clip** — "Needs metadata"
+  finds incomplete clips.
+- **test_needs_processing_filter_hides_a_converted_clip** — "Needs processing"
+  leaves out converted clips.
+- **test_not_exported_filter_is_per_marketplace** — "Not exported" looks at the
+  active marketplace only.
 
 ---
 
@@ -502,3 +557,67 @@ Covers saving/reloading generated text fields keyed by filename.
 - **test_detail_panel_show_item_populates_editors** — *(skipped)* placeholder.
 - **test_detail_panel_show_none_clears_and_disables** — *(skipped)* placeholder.
 - **test_detail_panel_read_into_commits_editor_text** — *(skipped)* placeholder.
+
+---
+
+## tests/test_batch.py — batch AI planning, pricing & running (18)
+
+- **test_missing_steps_lists_only_empty_fields_in_order** — only empty fields are
+  generated.
+- **test_plan_skips_complete_clips** — finished clips are skipped.
+- **test_plan_skips_clips_without_thumbnails_to_describe** — clips not analyzed
+  yet are skipped.
+- **test_plan_keeps_a_described_clip_without_thumbnails** — thumbnails aren't
+  needed once there's a description.
+- **test_plan_skips_clips_with_a_step_already_running** — busy clips are skipped.
+- **test_step_counts_total_each_step_across_clips** — the confirmation's counts
+  are right.
+- **test_estimate_multiplies_average_cost_by_clip_count** — cost comes from your
+  past average.
+- **test_estimate_includes_the_category_request_with_tags** — the extra category
+  request is priced in.
+- **test_estimate_names_steps_without_usage_history** — steps that can't be priced
+  are named.
+- **test_confirmation_says_when_the_estimate_is_incomplete** — and the
+  confirmation says so.
+- **test_runner_takes_a_clip_through_every_step** — description, then titles, then
+  tags.
+- **test_runner_reports_completed_clips** — completed clips are counted.
+- **test_runner_limits_how_many_clips_run_at_once** — only a few clips run
+  together.
+- **test_runner_continues_with_other_clips_after_a_failure** — one failure doesn't
+  stop the rest.
+- **test_runner_does_not_repeat_a_step_that_returned_nothing** — an empty result
+  is never charged repeatedly.
+- **test_cancel_starts_no_further_steps** — cancelling sends no more requests.
+- **test_cancelled_batch_still_reports_that_it_ended** — a cancelled batch still
+  finishes cleanly.
+- **test_runner_ignores_steps_it_did_not_start** — steps you start by hand don't
+  confuse the batch.
+
+---
+
+## tests/test_preflight.py — checks before an export (15)
+
+- **test_ready_clip_has_no_envato_problems** — a finished clip passes for Envato.
+- **test_ready_clip_has_no_shutterstock_problems** — and for Shutterstock.
+- **test_too_many_keywords_blocks_the_export** — over 50 keywords must be fixed
+  first.
+- **test_missing_metadata_is_listed** — empty fields are named.
+- **test_missing_metadata_does_not_block_the_export** — but you can export anyway.
+- **test_envato_flags_an_unconverted_h265_clip** — Envato needs H265 converted.
+- **test_envato_accepts_a_converted_h265_clip** — a converted clip passes.
+- **test_shutterstock_accepts_h265** — Shutterstock takes H265 as is.
+- **test_envato_flags_audio_that_was_not_stripped** — clips with audio are flagged
+  for Envato.
+- **test_envato_flags_a_clip_that_is_too_short** — Envato needs at least 5
+  seconds.
+- **test_envato_flags_an_unsupported_container** — Envato takes only .mov and
+  .mp4.
+- **test_envato_flags_a_clip_that_was_not_analyzed** — an unreadable clip is
+  flagged.
+- **test_shutterstock_flags_a_category_it_does_not_have** — categories like Time
+  Lapse need a different pick.
+- **test_shutterstock_flags_forbidden_title_characters** — < > / & are flagged.
+- **test_clips_exported_under_the_same_name_are_flagged** — two rows can't share a
+  filename.

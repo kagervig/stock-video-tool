@@ -1,13 +1,13 @@
 """Main window: drop list, detail panel, and convert queue.
 
-This is a UI-first scaffold. Backend steps (ffmpeg, OpenRouter) are stubbed
-with placeholder data so the full flow can be clicked through before the real
-implementations are wired in. Stub points are marked with `# STUB`.
+Owns the loaded clips and connects the widgets to the core modules. ffmpeg and
+OpenRouter work runs on background workers so the window never blocks.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+import threading
+from datetime import date, datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThreadPool, Signal
@@ -37,23 +37,32 @@ from PySide6.QtWidgets import (
 from ..core import csv_export
 from ..core import csv_import
 from ..core import ffmpeg
+from ..core import preflight
 from ..core import presentation
 from ..core import library as lib
 from ..core import openrouter as orc
+from ..core.batch import (
+    BatchResult,
+    BatchRunner,
+    confirmation_text,
+    estimate_cost,
+    plan_batch,
+)
 from ..core.config import Settings
 from ..core.library import Library
 from ..core.stats import Stats
 from ..core.models import CATEGORIES, ConvertStatus, QueueOp, Stage, VideoItem
 from ..workers import CallWorker, ProbeWorker, QueueWorker, existing_output
 from .import_dialog import ReverseMappingDialog
+from .preflight_dialog import PreflightDialog
 from .settings_dialog import SettingsDialog
 from .widgets import DropList, TagsEdit
-
-VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".m4v", ".avi"}
 
 DESCRIBE_LABEL = "Get video subject description (AI vision)"
 TITLES_LABEL = "Approve description → generate titles"
 TAGS_LABEL = "Approve title → generate 45 tags + category"
+BATCH_LABEL = "Generate AI"
+MAX_FAILURES_LISTED = 15
 
 
 class MainWindow(QMainWindow):
@@ -79,6 +88,11 @@ class MainWindow(QMainWindow):
         self._workers: set = set()  # keep workers alive until they finish
         self._queue_running = False
         self._queue_worker: QueueWorker | None = None
+        self._probing: set[VideoItem] = set()
+        self._closing = threading.Event()  # ends rate-limit waits on quit
+        self.batch = BatchRunner(
+            self._start_batch_step, self._on_batch_progress, self._on_batch_finished
+        )
         self._rate_buttons: dict[str, tuple[QPushButton, QPushButton]] = {}
         # Filenames shared by more than one loaded clip, shown in red in the list.
         self._duplicate_names: set[str] = set()
@@ -173,17 +187,36 @@ class MainWindow(QMainWindow):
 
         header_row = QHBoxLayout()
         header_row.addWidget(QLabel("Videos"))
-        header_row.addStretch(1)
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItems(presentation.FILTERS)
+        self.filter_combo.currentTextChanged.connect(self._apply_filter)
+        header_row.addWidget(self.filter_combo, 1)
+        self.add_files_btn = QPushButton("Add files…")
+        self.add_files_btn.clicked.connect(self._choose_files)
+        header_row.addWidget(self.add_files_btn)
+        layout.addLayout(header_row)
+
+        actions_row = QHBoxLayout()
+        self.batch_btn = QPushButton(BATCH_LABEL)
+        self.batch_btn.setToolTip(
+            "Fill in the missing description, title, and keywords of every selected clip"
+        )
+        self.batch_btn.clicked.connect(self._generate_selected)
+        actions_row.addWidget(self.batch_btn)
         self.queue_selected_btn = QPushButton("Queue selected")
         self.queue_selected_btn.setToolTip(
             "Add every selected clip that needs processing to the convert queue"
         )
         self.queue_selected_btn.clicked.connect(self._queue_selected)
-        header_row.addWidget(self.queue_selected_btn)
+        actions_row.addWidget(self.queue_selected_btn)
+        self.remove_btn = QPushButton("Remove")
+        self.remove_btn.setToolTip("Take the selected clips off the list")
+        self.remove_btn.clicked.connect(self._remove_selected)
+        actions_row.addWidget(self.remove_btn)
         self.clear_files_btn = QPushButton("Clear files")
         self.clear_files_btn.clicked.connect(self._clear_files)
-        header_row.addWidget(self.clear_files_btn)
-        layout.addLayout(header_row)
+        actions_row.addWidget(self.clear_files_btn)
+        layout.addLayout(actions_row)
         self.list = DropList(self._add_paths)
         self.list.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
@@ -196,6 +229,10 @@ class MainWindow(QMainWindow):
         self.queue_label = QLabel("Empty")
         self.queue_label.setStyleSheet("color: gray;")
         qlayout.addWidget(self.queue_label)
+        self.queue_progress = QProgressBar()
+        self.queue_progress.setRange(0, 100)
+        self.queue_progress.setVisible(False)
+        qlayout.addWidget(self.queue_progress)
         queue_btn_row = QHBoxLayout()
         self.run_queue_btn = QPushButton("Run queue")
         self.run_queue_btn.clicked.connect(self._run_queue)
@@ -203,6 +240,13 @@ class MainWindow(QMainWindow):
         self.clear_queue_btn.clicked.connect(self._clear_queue)
         queue_btn_row.addWidget(self.run_queue_btn)
         queue_btn_row.addWidget(self.clear_queue_btn)
+        self.cancel_queue_btn = QPushButton("Cancel")
+        self.cancel_queue_btn.setToolTip(
+            "Stop converting. Unfinished clips stay in the queue."
+        )
+        self.cancel_queue_btn.clicked.connect(self._cancel_queue)
+        self.cancel_queue_btn.setVisible(False)
+        queue_btn_row.addWidget(self.cancel_queue_btn)
         qlayout.addLayout(queue_btn_row)
         layout.addWidget(self.queue_box)
 
@@ -333,6 +377,7 @@ class MainWindow(QMainWindow):
         self.settings.save()
         self._populate_category_combo()
         self._show_detail(self._current())
+        self._apply_filter()
 
     def _validate_title(self) -> None:
         """Flag a title that Shutterstock would reject (forbidden characters)."""
@@ -352,6 +397,14 @@ class MainWindow(QMainWindow):
             self.title_combo.setToolTip("")
 
     # ---- data flow -------------------------------------------------------
+
+    def _choose_files(self) -> None:
+        patterns = " ".join(f"*{suffix}" for suffix in sorted(presentation.VIDEO_SUFFIXES))
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Add videos", "", f"Videos ({patterns})"
+        )
+        if paths:
+            self._add_paths(paths)
 
     def _add_paths(self, paths: list[str]) -> None:
         existing = {item.filename for item in self.items}
@@ -404,6 +457,60 @@ class MainWindow(QMainWindow):
             self.list.setCurrentRow(self.items.index(keep))
         elif self.items:
             self.list.setCurrentRow(0)
+        self._apply_filter()
+
+    def _apply_filter(self) -> None:
+        """Hide the rows the filter leaves out. Runs when the filter or list
+        changes, not on every edit, so a clip can't vanish while being typed in."""
+        name = self.filter_combo.currentText()
+        for idx, item in enumerate(self.items):
+            is_match = presentation.matches_filter(item, name, self.marketplace)
+            self.list.setRowHidden(idx, not is_match)
+        visible = [i for i in range(len(self.items)) if not self.list.isRowHidden(i)]
+        if visible and self.list.currentRow() not in visible:
+            self.list.setCurrentRow(visible[0])
+
+    def _selected_rows(self) -> list[int]:
+        """Selected rows in list order, leaving out any the filter hides."""
+        return sorted(
+            index.row() for index in self.list.selectedIndexes()
+            if not self.list.isRowHidden(index.row())
+        )
+
+    def _open_clip(self, item: VideoItem) -> None:
+        """Show one clip, lifting the filter if it hides that clip."""
+        idx = self.items.index(item)
+        if self.list.isRowHidden(idx):
+            self.filter_combo.setCurrentText(presentation.FILTER_ALL)
+        self.list.setCurrentRow(idx)
+
+    def _is_busy(self, item: VideoItem) -> bool:
+        """True while a background task still refers to the clip."""
+        in_queue_run = self._queue_running and item.convert_status in (
+            ConvertStatus.QUEUED, ConvertStatus.CONVERTING,
+        )
+        return bool(
+            item in self._probing or item.running or self.batch.owns(item) or in_queue_run
+        )
+
+    def _remove_selected(self) -> None:
+        selected = [self.items[row] for row in self._selected_rows()]
+        if not selected:
+            self.statusBar().showMessage("Select one or more videos to remove")
+            return
+        removable = {item for item in selected if not self._is_busy(item)}
+        self._flush(self._shown_item)
+        if self._shown_item in removable:
+            self._shown_item = None  # its editors must not be saved onto another clip
+        self.items = [item for item in self.items if item not in removable]
+        self._rebuild_list()
+        if not self.items:
+            self._show_detail(None)
+        self._update_queue_label()
+        message = f"Removed {len(removable)} video(s); saved metadata is kept"
+        if len(removable) < len(selected):
+            message += f". {len(selected) - len(removable)} still in use were left"
+        self.statusBar().showMessage(message)
 
     def _probe(self, item: VideoItem) -> None:
         """Kick off ffprobe + thumbnail generation on a background thread."""
@@ -412,6 +519,7 @@ class MainWindow(QMainWindow):
         worker.signals.failed.connect(self._on_probe_failed)
         self._track(worker)
         self._begin_busy()
+        self._probing.add(item)
         self.pool.start(worker)
 
     def _track(self, worker) -> None:
@@ -422,6 +530,7 @@ class MainWindow(QMainWindow):
 
     def _on_probe_finished(self, item, result, thumbs) -> None:
         self._end_busy()
+        self._probing.discard(item)
         item.codec = result.codec
         item.duration = result.duration
         item.width = result.width
@@ -440,6 +549,7 @@ class MainWindow(QMainWindow):
 
     def _on_probe_failed(self, item, message) -> None:
         self._end_busy()
+        self._probing.discard(item)
         idx = self.items.index(item)
         self.list.item(idx).setText(f"{item.filename}  [probe failed]")
         self.statusBar().showMessage(f"{item.filename}: {message}")
@@ -492,6 +602,8 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self._flush(self._shown_item)
+        self._closing.set()
+        self.batch.cancel()
         if self._queue_worker:
             self._queue_worker.cancel()
         self.pool.clear()           # drop queued-but-not-started work
@@ -502,11 +614,7 @@ class MainWindow(QMainWindow):
     def _show_detail(self, item: VideoItem | None) -> None:
         self._loading = True
         has = item is not None
-        for w in (
-            self.desc_edit, self.title_combo, self.tags_edit,
-            self.category_combo, self.convert_btn,
-        ):
-            w.setEnabled(has)
+        self.convert_btn.setEnabled(has)
         self._update_ai_buttons(item)
 
         # clear thumbnails row
@@ -528,7 +636,7 @@ class MainWindow(QMainWindow):
             return
 
         self.title_header.setText(item.filename)
-        self.stats_label.setText(presentation.stats_summary(item))
+        self._show_stats(item)
 
         self._render_thumbnails(item)
 
@@ -557,6 +665,10 @@ class MainWindow(QMainWindow):
         self._update_tag_count()
         self._validate_title()
         self._loading = False
+
+    def _show_stats(self, item: VideoItem) -> None:
+        lines = [presentation.stats_summary(item), presentation.export_summary(item)]
+        self.stats_label.setText("\n".join(line for line in lines if line))
 
     def _rating_buttons(self, query_type: str) -> tuple[QPushButton, QPushButton]:
         up = QPushButton("👍")
@@ -594,7 +706,12 @@ class MainWindow(QMainWindow):
         """Drive the AI buttons from the shown item's own running state, so each
         clip's progress is independent and switching clips never desyncs them."""
         running = item.running if item else set()
-        has = item is not None
+        # Locked while a batch works on the clip, so it can't overwrite typing.
+        has = item is not None and not self.batch.is_active(item)
+        for editor in (
+            self.desc_edit, self.title_combo, self.tags_edit, self.category_combo,
+        ):
+            editor.setEnabled(has)
         for section, button, label in (
             ("description", self.describe_btn, DESCRIBE_LABEL),
             ("titles", self.titles_btn, TITLES_LABEL),
@@ -675,7 +792,7 @@ class MainWindow(QMainWindow):
                 f"Set the {cfg.key_choice} key in Settings (used by '{section}')"
             )
             return None, None
-        return orc.Client(key), model
+        return orc.Client(key, stop=self._closing), model
 
     def _run_ai(self, section, item, fn, apply_cb) -> None:
         item.running.add(section)
@@ -700,6 +817,7 @@ class MainWindow(QMainWindow):
         item.running.discard(section)
         self._end_busy()
         apply_cb(item, result)  # updates the item (and editors, if it's shown)
+        self.batch.step_finished(section, item)
         self._refresh_row(self.items.index(item))
         if self._current() is item:
             self._update_ai_buttons(item)
@@ -707,10 +825,11 @@ class MainWindow(QMainWindow):
     def _ai_fail(self, section, item, message) -> None:
         item.running.discard(section)
         self._end_busy()
+        self.statusBar().showMessage(f"{item.filename}: {message}")
+        self.batch.step_finished(section, item, error=message)
         self._refresh_row(self.items.index(item))
         if self._current() is item:
             self._update_ai_buttons(item)
-        self.statusBar().showMessage(f"{item.filename}: {message}")
 
     def _persist(self, item: VideoItem) -> None:
         self.library.record(item.filename, lib.item_fields(item))
@@ -722,16 +841,40 @@ class MainWindow(QMainWindow):
         if not item.thumbnails:
             self.statusBar().showMessage("Thumbnails are not ready yet")
             return
-        client, model = self._client_for("description")
+        self._start_step("description", item)
+
+    def _start_step(self, step: str, item: VideoItem) -> bool:
+        """Send one AI step for a clip; False if Settings is missing something."""
+        client, model = self._client_for(step)
         if client is None:
-            return
+            return False
+        prompt = getattr(self.settings, step).prompt or None
+        title, description = item.title, item.description or ""
         thumbs = list(item.thumbnails)
-        prompt = self.settings.description.prompt or None
-        self._run_ai(
-            "description", item,
-            lambda: client.describe(thumbs, model, prompt=prompt),
-            self._apply_describe,
-        )
+
+        def tags_and_category():
+            tags, r1 = client.tags(title, description, model, prompt=prompt)
+            # Category is best-effort and user-editable; a bad answer shouldn't
+            # discard the tags we already paid for, so fall back to blank.
+            try:
+                category, r2 = client.categorize(description, CATEGORIES, model)
+            except orc.OpenRouterError:
+                category, r2 = "", None
+            return tags, category, r1, r2
+
+        request, apply_cb = {
+            "description": (
+                lambda: client.describe(thumbs, model, prompt=prompt),
+                self._apply_describe,
+            ),
+            "titles": (
+                lambda: client.titles(description, model, prompt=prompt),
+                self._apply_titles,
+            ),
+            "tags": (tags_and_category, self._apply_tags),
+        }[step]
+        self._run_ai(step, item, request, apply_cb)
+        return True
 
     def _apply_describe(self, item, result) -> None:
         item.description = result.text
@@ -753,15 +896,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Write or generate a description first")
             return
         item.description = description
-        client, model = self._client_for("titles")
-        if client is None:
-            return
-        prompt = self.settings.titles.prompt or None
-        self._run_ai(
-            "titles", item,
-            lambda: client.titles(description, model, prompt=prompt),
-            self._apply_titles,
-        )
+        self._start_step("titles", item)
 
     def _apply_titles(self, item, result) -> None:
         titles, chat = result
@@ -791,22 +926,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Choose or enter a title first")
             return
         item.title = title
-        client, model = self._client_for("tags")
-        if client is None:
-            return
-        prompt = self.settings.tags.prompt or None
-
-        def work():
-            tags, r1 = client.tags(title, description, model, prompt=prompt)
-            # Category is best-effort and user-editable; a bad answer shouldn't
-            # discard the tags we already paid for, so fall back to blank.
-            try:
-                category, r2 = client.categorize(description, CATEGORIES, model)
-            except orc.OpenRouterError:
-                category, r2 = "", None
-            return tags, category, r1, r2
-
-        self._run_ai("tags", item, work, self._apply_tags)
+        item.description = description or None
+        self._start_step("tags", item)
 
     def _apply_tags(self, item, result) -> None:
         tags, category, r1, r2 = result
@@ -828,6 +949,63 @@ class MainWindow(QMainWindow):
             total_cost += r2.cost
         self._charge("tags", total_cost)
 
+    # ---- batch AI --------------------------------------------------------
+
+    def _generate_selected(self) -> None:
+        """Fill in the missing AI fields of every selected clip, once confirmed."""
+        if self.batch.is_running:
+            self.batch.cancel()
+            self.batch_btn.setEnabled(False)
+            self.statusBar().showMessage("Stopping after the requests already sent…")
+            return
+        plan = plan_batch([self.items[row] for row in self._selected_rows()])
+        if not plan.items:
+            self.statusBar().showMessage(
+                "Nothing to generate: select clips that are analyzed and missing metadata"
+            )
+            return
+        if any(self._client_for(step)[0] is None for step in plan.step_counts()):
+            return  # _client_for has said what Settings is missing
+        estimate = estimate_cost(plan, self.settings, self.stats)
+        reply = QMessageBox.question(
+            self, "Generate AI metadata",
+            confirmation_text(plan, estimate, self.settings),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        self.batch_btn.setText(f"Cancel AI (0/{len(plan.items)})")
+        self.batch.start(plan.items)
+
+    def _start_batch_step(self, step: str, item: VideoItem) -> None:
+        if not self._start_step(step, item):
+            self.batch.step_finished(step, item, error=f"check '{step}' in Settings")
+
+    def _on_batch_progress(self, result: BatchResult) -> None:
+        finished = result.done + len(result.failures)
+        self.batch_btn.setText(f"Cancel AI ({finished}/{result.total})")
+
+    def _on_batch_finished(self, result: BatchResult) -> None:
+        self.batch_btn.setText(BATCH_LABEL)
+        self.batch_btn.setEnabled(True)
+        self._apply_filter()
+        outcome = "cancelled" if result.is_cancelled else "finished"
+        summary = f"AI {outcome}: {result.done} of {result.total} clip(s) completed"
+        self.statusBar().showMessage(summary)
+        if not result.failures or self._closing.is_set():
+            return
+        self._open_clip(result.failures[0][0])
+        listed = result.failures[:MAX_FAILURES_LISTED]
+        lines = [f"  • {item.filename}: {message}" for item, message in listed]
+        if len(result.failures) > len(listed):
+            lines.append(f"  … and {len(result.failures) - len(listed)} more")
+        QMessageBox.warning(
+            self, "Some clips failed",
+            f"{summary}. These failed:\n\n" + "\n".join(lines)
+            + "\n\nSelect them and generate again to retry only what's missing.",
+        )
+
     # ---- copy / paste meta ----------------------------------------------
 
     def _copy_meta(self) -> None:
@@ -847,8 +1025,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Nothing copied yet")
             return
         meta = self.clipboard
-        for idx in [i.row() for i in self.list.selectedIndexes()]:
+        for idx in self._selected_rows():
             item = self.items[idx]
+            if self.batch.is_active(item):
+                continue  # the running step would overwrite it
             item.title = meta["title"] or None
             item.description = meta["description"] or None
             item.tags = meta["tags"] or None
@@ -872,7 +1052,7 @@ class MainWindow(QMainWindow):
 
     def _queue_selected(self) -> None:
         """Queue every selected clip that needs processing, in one click."""
-        rows = sorted(i.row() for i in self.list.selectedIndexes())
+        rows = self._selected_rows()
         if not rows:
             self.statusBar().showMessage("Select one or more videos to queue")
             return
@@ -951,11 +1131,15 @@ class MainWindow(QMainWindow):
         self._queue_running = True
         self.run_queue_btn.setEnabled(False)
         self.clear_queue_btn.setEnabled(False)
+        self.cancel_queue_btn.setVisible(True)
+        self.queue_progress.setVisible(True)
         self._begin_busy()
         worker = QueueWorker(queued)
         worker.signals.item_started.connect(self._on_convert_started)
         worker.signals.item_done.connect(self._on_convert_done)
         worker.signals.item_failed.connect(self._on_convert_failed)
+        worker.signals.item_progress.connect(self._on_convert_progress)
+        worker.signals.item_cancelled.connect(self._on_convert_cancelled)
         worker.signals.finished.connect(self._on_queue_finished)
         self._queue_worker = worker  # retain reference until finished
         self.pool.start(worker)
@@ -963,7 +1147,22 @@ class MainWindow(QMainWindow):
     def _on_convert_started(self, item) -> None:
         item.convert_status = ConvertStatus.CONVERTING
         self._refresh_row(self.items.index(item))
+        self.queue_progress.setValue(0)
+        self._update_queue_label()
         self.statusBar().showMessage(f"Processing {item.filename}…")
+
+    def _on_convert_progress(self, item, fraction: float) -> None:
+        self.queue_progress.setValue(round(fraction * 100))
+        self.queue_progress.setFormat(f"{item.filename}: %p%")
+
+    def _cancel_queue(self) -> None:
+        if self._queue_worker:
+            self._queue_worker.cancel()
+            self.cancel_queue_btn.setEnabled(False)
+
+    def _on_convert_cancelled(self, item) -> None:
+        item.convert_status = ConvertStatus.QUEUED
+        self._refresh_row(self.items.index(item))
 
     def _on_convert_done(self, item, out) -> None:
         item.output_path = out
@@ -978,15 +1177,20 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{item.filename}: {message}")
 
     def _on_queue_finished(self) -> None:
+        is_cancelled = self._queue_worker is not None and self._queue_worker.is_cancelled
         self._queue_running = False
         self._queue_worker = None
+        self.cancel_queue_btn.setVisible(False)
+        self.cancel_queue_btn.setEnabled(True)
+        self.queue_progress.setVisible(False)
         self.run_queue_btn.setEnabled(True)
         self.clear_queue_btn.setEnabled(True)
         self._end_busy()
         self._update_queue_label()
         done = sum(1 for i in self.items if i.convert_status == ConvertStatus.DONE)
         self.statusBar().showMessage(
-            f"Queue complete — {done} processed. Ready to export CSV."
+            "Queue cancelled — unfinished clips are still queued" if is_cancelled
+            else f"Queue complete — {done} processed. Ready to export CSV."
         )
 
     # ---- settings / export ----------------------------------------------
@@ -1008,29 +1212,11 @@ class MainWindow(QMainWindow):
         if not self.items:
             self.statusBar().showMessage("No videos to export")
             return
-        over = csv_export.over_limit_report(self.items)
-        if over:
-            QMessageBox.warning(
-                self, "Keywords over limit",
-                f"These clips exceed the {orc.TAG_LIMIT}-keyword limit:\n\n"
-                + "\n".join(over)
-                + "\n\nRemove the extra keywords before exporting.",
-            )
+        fmt = csv_export.FORMATS[self.marketplace]
+        issues = preflight.check_clips(self.items, fmt)
+        if issues and not self._confirm_export_with(issues):
             return
 
-        incomplete = csv_export.incomplete_report(self.items)
-        if incomplete:
-            reply = QMessageBox.question(
-                self, "Missing data",
-                "Some clips are missing data:\n\n" + "\n".join(incomplete)
-                + "\n\nExport anyway?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
-                return
-
-        fmt = csv_export.FORMATS[self.marketplace]
         out = (
             Path(self.settings.export_path)
             / f"{fmt.filename_prefix}_{datetime.now():%Y%m%d_%H%M%S}.csv"
@@ -1040,11 +1226,22 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             QMessageBox.critical(self, "Export failed", str(exc))
             return
+        for item in self.items:
+            item.exported[fmt.name] = date.today().isoformat()
+        self.library.record_all(self.items)
+        if self._shown_item:
+            self._show_stats(self._shown_item)
         QMessageBox.information(
             self, "Export complete",
             f"Wrote {len(self.items)} row(s) to:\n{out}",
         )
         self.statusBar().showMessage(f"Exported CSV → {out}")
+
+    def _confirm_export_with(self, issues: list[preflight.Issue]) -> bool:
+        """Show the problems, opening each clip as it's selected."""
+        dialog = PreflightDialog(issues, self.marketplace, self)
+        dialog.clipChosen.connect(self._open_clip)
+        return dialog.exec() == PreflightDialog.DialogCode.Accepted
 
     def _reverse_gaps(self, fmt, rows):
         """Resolve the fields a Shutterstock CSV can't carry into Envato terms.
@@ -1101,6 +1298,9 @@ class MainWindow(QMainWindow):
     def _import_csv(self) -> None:
         if not self.items:
             self.statusBar().showMessage("Load clips before importing metadata")
+            return
+        if self.batch.is_running:
+            self.statusBar().showMessage("Wait for AI generation to finish before importing")
             return
         src, _ = QFileDialog.getOpenFileName(
             self, "Choose a CSV to import", self.settings.export_path,

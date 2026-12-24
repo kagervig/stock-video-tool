@@ -243,3 +243,195 @@ def test_queue_selected_skips_already_processed_clips(qapp):
     window._queue_selected()
 
     assert clip.convert_status is ConvertStatus.DONE
+
+
+# ---- list: filter, remove, add -------------------------------------------
+
+def _answer(monkeypatch, yes: bool):
+    """Answer every confirmation, returning the messages that were shown."""
+    from PySide6.QtWidgets import QMessageBox
+
+    shown = []
+    button = QMessageBox.StandardButton.Yes if yes else QMessageBox.StandardButton.No
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda parent, title, text, *a: shown.append(text) or button
+    )
+    return shown
+
+
+def test_filter_hides_rows_that_do_not_match(qapp):
+    window = _window(
+        _clip("a.mp4", title="T", description="d", tags="k", category="Nature"),
+        _clip("b.mp4"),
+    )
+    window.filter_combo.setCurrentText("Needs metadata")
+    assert [window.list.item(i).isHidden() for i in range(2)] == [True, False]
+
+
+def test_select_all_leaves_out_filtered_rows(qapp):
+    window = _window(
+        _clip("a.mp4", title="T", description="d", tags="k", category="Nature"),
+        _clip("b.mp4"),
+    )
+    window.filter_combo.setCurrentText("Needs metadata")
+    window.list.selectAll()
+    assert window._selected_rows() == [1]
+
+
+def test_remove_selected_takes_the_clip_off_the_list(qapp):
+    first, second = _clip("a.mp4", title="A"), _clip("b.mp4", title="B")
+    window = _window(first, second)
+    window._remove_selected()
+    assert window.items == [second]
+
+
+def test_removing_the_shown_clip_does_not_change_the_next_one(qapp):
+    second = _clip("b.mp4", title="B")
+    window = _window(_clip("a.mp4", title="A"), second)
+    window._remove_selected()
+    assert second.title == "B"
+
+
+def test_remove_selected_keeps_a_busy_clip(qapp):
+    busy = _clip("a.mp4", running={"titles"})
+    window = _window(busy)
+    window._remove_selected()
+    assert window.items == [busy]
+
+
+# ---- export check ---------------------------------------------------------
+
+def test_export_opens_the_first_problem_clip(qapp, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QDialog
+
+    monkeypatch.setattr(QDialog, "exec", lambda self: QDialog.DialogCode.Rejected)
+    ready = dict(codec="h264", duration=9.0, description="d", tags="k", category="Nature")
+    problem = _clip("b.mp4", **ready)
+    window = _window(_clip("a.mp4", title="T", **ready), problem)
+    window._export_csv()
+    assert window._current() is problem
+
+
+def test_export_is_not_written_while_problems_are_being_fixed(qapp, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QDialog
+
+    monkeypatch.setattr(QDialog, "exec", lambda self: QDialog.DialogCode.Rejected)
+    window = _window(_clip("a.mp4"))
+    window.settings.export_path = str(tmp_path)
+    window._export_csv()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_export_records_the_marketplace_on_each_clip(qapp, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    clip = _clip(
+        "a.mp4", codec="h264", duration=9.0, description="d", title="T", tags="k",
+        category="Nature",
+    )
+    window = _window(clip)
+    window.settings.export_path = str(tmp_path)
+    window._export_csv()
+    assert list(window.library.lookup("a.mp4")["exported"]) == ["Envato"]
+
+
+# ---- batch AI ------------------------------------------------------------
+
+class FakeOpenRouter:
+    """Stands in for the network client; counts the requests made."""
+
+    requests: list[str] = []
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def _reply(self, step, text="text"):
+        from stock_video_tool.core.openrouter import ChatResult
+
+        self.requests.append(step)
+        return ChatResult(text=text, cost=0.01, model="m")
+
+    def describe(self, paths, model, prompt=None):
+        return self._reply("description", "A calm stream.")
+
+    def titles(self, description, model, prompt=None):
+        return ["Forest Stream"], self._reply("titles")
+
+    def tags(self, title, description, model, prompt=None):
+        return ["forest", "stream"], self._reply("tags")
+
+    def categorize(self, description, categories, model):
+        return "Nature", self._reply("category")
+
+
+def _batch_window(monkeypatch, *clips):
+    from stock_video_tool.core.config import SectionConfig
+    from stock_video_tool.ui import main_window
+
+    FakeOpenRouter.requests = []
+    monkeypatch.setattr(main_window.orc, "Client", FakeOpenRouter)
+    window = _window(*clips)
+    window.settings.keys.paid = "test-key"
+    for step in ("description", "titles", "tags"):
+        setattr(window.settings, step, SectionConfig(model="m", key_choice="paid"))
+    window.list.selectAll()
+    return window
+
+
+def _run_until_idle(qapp, window):
+    import time
+
+    deadline = time.monotonic() + 10
+    while window.batch.is_running and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.005)
+
+
+def test_batch_fills_in_every_selected_clip(qapp, monkeypatch):
+    _answer(monkeypatch, yes=True)
+    thumbs = [Path("/cache/thumb0.png")]
+    clips = [_clip(f"{n}.mp4", thumbnails=thumbs) for n in range(5)]
+    window = _batch_window(monkeypatch, *clips)
+
+    window._generate_selected()
+    _run_until_idle(qapp, window)
+
+    assert [(c.title, c.tags, c.category) for c in clips] == [
+        ("Forest Stream", "forest, stream", "Nature"),
+    ] * 5
+
+
+def test_batch_sends_nothing_when_not_confirmed(qapp, monkeypatch):
+    _answer(monkeypatch, yes=False)
+    window = _batch_window(monkeypatch, _clip("a.mp4", description="d"))
+    window._generate_selected()
+    _run_until_idle(qapp, window)
+    assert FakeOpenRouter.requests == []
+
+
+def test_batch_keeps_a_title_the_user_wrote(qapp, monkeypatch):
+    _answer(monkeypatch, yes=True)
+    clip = _clip("a.mp4", description="d", title="Mine")
+    window = _batch_window(monkeypatch, clip)
+    window._generate_selected()
+    _run_until_idle(qapp, window)
+    assert clip.title == "Mine"
+
+
+# ---- convert queue --------------------------------------------------------
+
+def test_cancelled_clip_goes_back_in_the_queue(qapp):
+    from stock_video_tool.core.models import ConvertStatus
+
+    clip = _clip("a.mp4", codec="hevc", convert_status=ConvertStatus.CONVERTING)
+    window = _window(clip)
+    window._on_convert_cancelled(clip)
+    assert clip.convert_status is ConvertStatus.QUEUED
+
+
+def test_convert_progress_moves_the_bar(qapp):
+    clip = _clip("a.mp4", codec="hevc")
+    window = _window(clip)
+    window._on_convert_progress(clip, 0.42)
+    assert window.queue_progress.value() == 42

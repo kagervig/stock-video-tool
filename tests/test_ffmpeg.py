@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -172,3 +173,56 @@ def test_convert_leaves_no_output_or_temp_on_failure(tmp_path):
 
 def test_terminate_all_is_a_noop_when_nothing_running():
     ffmpeg.terminate_all()  # must not raise with an empty registry
+
+
+# --- progress and cancelling ----------------------------------------------
+
+def test_parse_progress_reports_the_fraction_complete():
+    assert ffmpeg.parse_progress("out_time_us=2500000\n", 10.0) == 0.25
+
+
+def test_parse_progress_never_exceeds_one():
+    assert ffmpeg.parse_progress("out_time_us=11000000", 10.0) == 1.0
+
+
+def test_parse_progress_ignores_other_lines():
+    assert ffmpeg.parse_progress("speed=1.5x", 10.0) is None
+
+
+def test_parse_progress_none_when_duration_is_unknown():
+    assert ffmpeg.parse_progress("out_time_us=2500000", None) is None
+
+
+@requires_ffmpeg
+def test_convert_reports_progress_up_to_completion(hevc_no_audio, tmp_path):
+    seen = []
+    monitor = ffmpeg.Monitor(2.0, seen.append, threading.Event())
+    ffmpeg.convert_to_h264(hevc_no_audio, tmp_path / "out.mov", monitor)
+    assert seen[-1] == pytest.approx(1.0, abs=0.1)
+
+
+@requires_ffmpeg
+def test_monitored_failure_includes_ffmpegs_message(tmp_path):
+    monitor = ffmpeg.Monitor(2.0, lambda done: None, threading.Event())
+    with pytest.raises(ffmpeg.FfmpegError, match="No such file"):
+        ffmpeg.convert_to_h264(tmp_path / "missing.mp4", tmp_path / "out.mov", monitor)
+
+
+@pytest.fixture
+def cancelled_conversion(hevc_no_audio, tmp_path):
+    """The folder left behind by a conversion cancelled as it started."""
+    cancelled = threading.Event()
+    cancelled.set()
+    monitor = ffmpeg.Monitor(2.0, lambda done: None, cancelled)
+    looped = ["ffmpeg", "-stream_loop", "500", "-i", str(hevc_no_audio),
+              "-c:v", "libx264", str(tmp_path / "out.mov")]
+    with pytest.raises(ffmpeg.FfmpegCancelled):
+        ffmpeg._run_atomic(
+            tmp_path / "out.mov", lambda tmp: [*looped[:-1], str(tmp)], monitor
+        )
+    return tmp_path
+
+
+@requires_ffmpeg
+def test_cancelled_conversion_leaves_no_files(cancelled_conversion):
+    assert list(cancelled_conversion.iterdir()) == []

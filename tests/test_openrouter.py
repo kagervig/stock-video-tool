@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import json
 
+import threading
+
 import httpx
 import pytest
 
@@ -306,3 +308,51 @@ def test_categorize_call_matches_allowed_category():
 
     category, _ = _client(handler).categorize("a forest", CATEGORIES, "some/model")
     assert category == "Nature"
+
+
+# --- retries ---------------------------------------------------------------
+
+def _flaky_client(failures: list[httpx.Response], **options):
+    """A client whose first responses are `failures`, then a success."""
+    responses = [*failures, httpx.Response(200, json={
+        "choices": [{"message": {"content": "hello"}}],
+    })]
+    transport = httpx.MockTransport(lambda request: responses.pop(0))
+    return orc.Client("test-key", http=httpx.Client(transport=transport), **options)
+
+
+def test_chat_retries_when_rate_limited():
+    client = _flaky_client([httpx.Response(429)], retry_delays=(0,))
+    assert client.chat("m", []).text == "hello"
+
+
+def test_chat_gives_up_after_the_last_retry():
+    client = _flaky_client([httpx.Response(429)] * 2, retry_delays=(0,))
+    with pytest.raises(orc.OpenRouterError, match="429"):
+        client.chat("m", [])
+
+
+def test_chat_waits_as_long_as_the_server_asks():
+    limited = httpx.Response(429, headers={"Retry-After": "0"})
+    client = _flaky_client([limited], retry_delays=(600,))
+    assert client.chat("m", []).text == "hello"
+
+
+def test_chat_stops_waiting_when_the_app_is_closing():
+    closing = threading.Event()
+    closing.set()
+    client = _flaky_client([httpx.Response(429)], retry_delays=(600,), stop=closing)
+    with pytest.raises(orc.OpenRouterError, match="429"):
+        client.chat("m", [])
+
+
+def test_chat_raises_when_the_answer_is_empty():
+    client = _client(lambda request: httpx.Response(200, json={
+        "choices": [{"message": {"content": None}}],
+    }))
+    with pytest.raises(orc.OpenRouterError, match="empty answer"):
+        client.chat("m", [])
+
+
+def test_parse_tags_splits_one_keyword_per_line():
+    assert orc.parse_tags("forest\nstream\nwater") == ["forest", "stream", "water"]

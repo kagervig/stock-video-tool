@@ -24,6 +24,7 @@ def item_fields(item: VideoItem) -> dict:
         "title_candidates": list(item.title_candidates),
         "tags": item.tags,
         "category": item.category,
+        "exported": dict(item.exported),
     }
 
 
@@ -41,6 +42,7 @@ def apply_fields(item: VideoItem, data: dict) -> None:
     item.title_candidates = list(data.get("title_candidates") or [])
     item.tags = data.get("tags")
     item.category = data.get("category")
+    item.exported = dict(data.get("exported") or item.exported)
     item.stage = _stage_for(item)
 
 
@@ -67,6 +69,11 @@ class Library:
 
     def record(self, filename: str, fields: dict) -> None:
         self._data[filename] = fields
+        self.save()
+
+    def record_all(self, items: list[VideoItem]) -> None:
+        """Record many clips with a single write."""
+        self._data.update({item.filename: item_fields(item) for item in items})
         self.save()
 
     def save(self) -> None:

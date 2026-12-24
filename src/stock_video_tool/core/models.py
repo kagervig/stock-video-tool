@@ -79,6 +79,10 @@ class VideoItem:
     queue_op: QueueOp = QueueOp.NONE
     output_path: Path | None = None
 
+    # Marketplace name -> ISO date the clip was last written to its CSV. This says
+    # nothing about whether the marketplace accepted it.
+    exported: dict[str, str] = field(default_factory=dict)
+
     stage: Stage = Stage.NEW
     # Names of AI steps currently in flight for this clip ("description",
     # "titles", "tags"), so each clip tracks its own progress independently.

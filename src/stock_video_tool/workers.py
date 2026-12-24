@@ -65,13 +65,13 @@ def _has_same_stem_sibling(source: Path) -> bool:
     )
 
 
-def process_item(item: VideoItem) -> Path:
+def process_item(item: VideoItem, monitor: ffmpeg.Monitor | None = None) -> Path:
     """Run the queued operation for one clip and return the output path."""
     out = output_path_for(item)
     if item.queue_op is QueueOp.CONVERT:
-        ffmpeg.convert_to_h264(item.path, out)
+        ffmpeg.convert_to_h264(item.path, out, monitor)
     elif item.queue_op is QueueOp.STRIP_AUDIO:
-        ffmpeg.strip_audio(item.path, out)
+        ffmpeg.strip_audio(item.path, out, monitor)
     else:
         raise ValueError(f"no queue operation set for {item.filename}")
     return out
@@ -81,6 +81,8 @@ class QueueSignals(QObject):
     item_started = Signal(object)        # item
     item_done = Signal(object, object)   # item, output path
     item_failed = Signal(object, str)    # item, error message
+    item_progress = Signal(object, float)  # item, fraction complete
+    item_cancelled = Signal(object)      # item
     finished = Signal()                  # whole queue processed
 
 
@@ -93,8 +95,12 @@ class QueueWorker(QRunnable):
         self.signals = QueueSignals()
         self._cancelled = threading.Event()
 
+    @property
+    def is_cancelled(self) -> bool:
+        return self._cancelled.is_set()
+
     def cancel(self) -> None:
-        """Stop before the next clip starts."""
+        """Stop the running conversion and leave the remaining clips alone."""
         self._cancelled.set()
 
     def run(self) -> None:
@@ -103,11 +109,20 @@ class QueueWorker(QRunnable):
                 break
             self.signals.item_started.emit(item)
             try:
-                out = process_item(item)
+                out = process_item(item, self._monitor(item))
                 self.signals.item_done.emit(item, out)
+            except ffmpeg.FfmpegCancelled:
+                self.signals.item_cancelled.emit(item)
             except Exception as exc:  # surfaced per-item, queue continues
                 self.signals.item_failed.emit(item, str(exc))
         self.signals.finished.emit()
+
+    def _monitor(self, item: VideoItem) -> ffmpeg.Monitor:
+        return ffmpeg.Monitor(
+            duration=item.duration,
+            on_progress=lambda done: self.signals.item_progress.emit(item, done),
+            cancelled=self._cancelled,
+        )
 
 
 class CallSignals(QObject):

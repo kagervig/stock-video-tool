@@ -42,6 +42,7 @@ def test_item_fields_captures_ai_fields_only():
         "title_candidates": ["Sunset 4K", "Golden Hour"],
         "tags": "sun, sky",
         "category": "Nature",
+        "exported": {},
     }
 
 
@@ -78,3 +79,15 @@ def test_saving_after_damage_keeps_the_damaged_original(tmp_path):
     store = lib.Library(path=path)
     store.record("clip.mp4", {"title": "Sunset 4K"})
     assert "old.mp4" in store.damaged_backup.read_text()
+
+
+def test_apply_fields_restores_export_dates():
+    item = VideoItem(path=Path("/videos/clip.mp4"))
+    lib.apply_fields(item, {"exported": {"Envato": "2026-01-31"}})
+    assert item.exported == {"Envato": "2026-01-31"}
+
+
+def test_apply_fields_without_export_dates_keeps_the_existing_ones():
+    item = VideoItem(path=Path("/videos/clip.mp4"), exported={"Envato": "2026-01-31"})
+    lib.apply_fields(item, {"title": "Imported"})
+    assert item.exported == {"Envato": "2026-01-31"}

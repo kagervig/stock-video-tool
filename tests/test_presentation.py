@@ -122,3 +122,39 @@ def test_tag_count_amber_past_target_within_limit():
 
 def test_tag_count_red_and_remove_n_over_limit():
     raise NotImplementedError
+
+
+# ---- export tracking & list filter ----------------------------------------
+
+def _filter_clip(**fields) -> VideoItem:
+    return VideoItem(path=Path("/videos/a.mp4"), **fields)
+
+
+def test_export_summary_lists_each_marketplace_and_date():
+    item = _filter_clip(exported={"Shutterstock": "2026-02-01", "Envato": "2026-01-31"})
+    assert presentation.export_summary(item) == (
+        "Exported: Envato 2026-01-31, Shutterstock 2026-02-01"
+    )
+
+
+def test_export_summary_empty_when_never_exported():
+    assert presentation.export_summary(_filter_clip()) == ""
+
+
+def test_needs_metadata_filter_matches_an_incomplete_clip():
+    item = _filter_clip(title="T")
+    assert presentation.matches_filter(item, presentation.FILTER_NEEDS_METADATA, "Envato")
+
+
+def test_needs_processing_filter_hides_a_converted_clip():
+    item = _filter_clip(codec="hevc", output_path=Path("/videos/converted/a.mov"))
+    assert not presentation.matches_filter(
+        item, presentation.FILTER_NEEDS_PROCESSING, "Envato"
+    )
+
+
+def test_not_exported_filter_is_per_marketplace():
+    item = _filter_clip(exported={"Envato": "2026-01-31"})
+    assert presentation.matches_filter(
+        item, presentation.FILTER_NOT_EXPORTED, "Shutterstock"
+    )

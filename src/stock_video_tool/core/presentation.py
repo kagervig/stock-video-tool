@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .models import VideoItem, ConvertStatus, QueueOp
 from . import openrouter as orc
+from .csv_export import missing_fields
 
 # Suffixes accepted from a drag-and-drop. Lives here (not the UI) so the filter
 # is testable and reusable.
@@ -145,3 +146,29 @@ def stats_summary(item: VideoItem) -> str:
     dur = f"{item.duration: .1f}s" if item.duration is not None else "?"
     size = f"{item.size_mb: .1f} MB" if item.size_mb is not None else "?"
     return f"Codec: {item.codec}   {res}   {dur}   {audio} {size}"
+
+
+def export_summary(item: VideoItem) -> str:
+    """Where and when the clip was exported, e.g. "Exported: Envato 2026-01-31"."""
+    if not item.exported:
+        return ""
+    return "Exported: " + ", ".join(
+        f"{name} {date}" for name, date in sorted(item.exported.items())
+    )
+
+
+FILTER_ALL = "All clips"
+FILTER_NEEDS_METADATA = "Needs metadata"
+FILTER_NEEDS_PROCESSING = "Needs processing"
+FILTER_NOT_EXPORTED = "Not exported"
+FILTERS = [FILTER_ALL, FILTER_NEEDS_METADATA, FILTER_NEEDS_PROCESSING, FILTER_NOT_EXPORTED]
+
+
+def matches_filter(item: VideoItem, name: str, marketplace: str) -> bool:
+    if name == FILTER_NEEDS_METADATA:
+        return bool(missing_fields(item))
+    if name == FILTER_NEEDS_PROCESSING:
+        return item.planned_op is not QueueOp.NONE and item.output_path is None
+    if name == FILTER_NOT_EXPORTED:
+        return marketplace not in item.exported
+    return True

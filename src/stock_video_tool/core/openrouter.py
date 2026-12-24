@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,12 @@ APP_TITLE = "Stock Video Tool"
 TITLE_COUNT = 3
 TAG_COUNT = 45    # soft target: how many keywords we ask the model for
 TAG_LIMIT = 50    # hard maximum the stock platform allows
+
+# Waits before each retry of a rate-limited or briefly unavailable request, used
+# when the server doesn't say how long to wait.
+RETRY_DELAYS = (5.0, 15.0, 30.0)
+RETRY_STATUSES = (429, 502, 503)
+MAX_RETRY_WAIT = 60.0
 
 _MIME_BY_SUFFIX = {
     ".png": "image/png",
@@ -137,10 +144,10 @@ def parse_titles(text: str) -> list[str]:
 
 
 def parse_tags(text: str) -> list[str]:
-    """Split a comma-separated line into trimmed, de-duplicated keywords."""
+    """Split comma- or line-separated text into trimmed, de-duplicated keywords."""
     seen: set[str] = set()
     tags: list[str] = []
-    for raw in _strip_code_fence(text.strip()).split(","):
+    for raw in re.split(r"[,\n]", _strip_code_fence(text.strip())):
         tag = raw.strip().strip('"').strip()
         key = tag.lower()
         if tag and key not in seen:
@@ -226,13 +233,27 @@ def filter_models(
     return out
 
 
+def _retry_wait(resp: httpx.Response, default: float) -> float:
+    """Seconds to wait before retrying: the server's Retry-After, or `default`."""
+    try:
+        wait = float(resp.headers["Retry-After"])
+    except (KeyError, ValueError):
+        return default
+    return min(max(wait, 0.0), MAX_RETRY_WAIT)
+
+
 # --- HTTP boundary --------------------------------------------------------
 
 class Client:
     def __init__(
         self, api_key: str, http: httpx.Client | None = None,
         base_url: str = BASE_URL,
+        retry_delays: tuple[float, ...] = RETRY_DELAYS,
+        stop: threading.Event | None = None,
     ) -> None:
+        """`stop`, once set, ends any retry wait so the app can quit promptly."""
+        self._retry_delays = retry_delays
+        self._stop = stop or threading.Event()
         self._key = api_key
         self._base = base_url
         self._http = http or httpx.Client(timeout=120)
@@ -256,16 +277,14 @@ class Client:
 
     def chat(self, model: str, messages: list[dict]) -> ChatResult:
         body = {"model": model, "messages": messages}
-        start = time.monotonic()
-        try:
-            resp = self._http.post(
-                f"{self._base}/chat/completions",
-                headers=self._headers(),
-                json=body,
-            )
-        except httpx.RequestError as exc:
-            raise OpenRouterError(f"could not reach OpenRouter: {exc}") from exc
-        elapsed = time.monotonic() - start
+        for delay in (*self._retry_delays, None):
+            start = time.monotonic()
+            resp = self._post_chat(body)
+            elapsed = time.monotonic() - start
+            if resp.status_code not in RETRY_STATUSES or delay is None:
+                break
+            if self._stop.wait(_retry_wait(resp, delay)):
+                break
         if resp.status_code != 200:
             raise OpenRouterError(self._error_message(resp))
 
@@ -274,8 +293,18 @@ class Client:
             text = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise OpenRouterError("unexpected response shape") from exc
+        if not text:
+            raise OpenRouterError(f"{model} returned an empty answer")
         cost = float((data.get("usage") or {}).get("cost") or 0.0)
         return ChatResult(text=text, cost=cost, model=model, elapsed=elapsed)
+
+    def _post_chat(self, body: dict) -> httpx.Response:
+        try:
+            return self._http.post(
+                f"{self._base}/chat/completions", headers=self._headers(), json=body,
+            )
+        except httpx.RequestError as exc:
+            raise OpenRouterError(f"could not reach OpenRouter: {exc}") from exc
 
     @staticmethod
     def _error_message(resp: httpx.Response) -> str:
