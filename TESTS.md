@@ -521,19 +521,32 @@ Covers saving/reloading generated text fields keyed by filename.
   duplicates.
 - **test_duplicate_filenames_lists_names_shared_by_more_than_one_clip** — shared
   names are listed.
-- **test_row_label_shows_analyzing_before_probe** — *(not written yet, fails)*
-- **test_row_label_marks_description_title_tags** — *(not written yet, fails)*
-- **test_row_label_shows_running_steps** — *(not written yet, fails)*
-- **test_row_label_marks_h265** — *(not written yet, fails)*
-- **test_row_label_marks_audio_when_not_h265** — *(not written yet, fails)*
-- **test_row_label_shows_convert_status_glyph** — *(not written yet, fails)*
-- **test_row_label_plain_name_when_no_marks** — *(not written yet, fails)*
-- **test_queue_summary_empty_when_nothing_queued** — *(not written yet, fails)*
-- **test_queue_summary_counts_converts_and_strips** — *(not written yet, fails)*
-- **test_tag_count_gray_below_target** — *(not written yet, fails)*
-- **test_tag_count_green_at_target** — *(not written yet, fails)*
-- **test_tag_count_amber_past_target_within_limit** — *(not written yet, fails)*
-- **test_tag_count_red_and_remove_n_over_limit** — *(not written yet, fails)*
+- **test_row_label_shows_analyzing_before_probe** —
+  a clip shows "analyzing…" until its stats are read.
+- **test_row_label_marks_description_title_tags** —
+  D, T, and K mark a finished description, title, and keywords.
+- **test_row_label_shows_running_steps** —
+  AI steps in progress are listed on the row.
+- **test_row_label_marks_h265** —
+  H265 clips are marked, and that mark takes priority over audio.
+- **test_row_label_marks_audio_when_not_h265** —
+  other clips with sound are marked "audio".
+- **test_row_label_shows_convert_status_glyph** —
+  queued, processing, done, and failed each show their own symbol (runs once per status).
+- **test_row_label_plain_name_when_no_marks** —
+  a clip with nothing to report shows just its name.
+- **test_queue_summary_empty_when_nothing_queued** —
+  finished clips don't count, so the queue reads "Empty".
+- **test_queue_summary_counts_converts_and_strips** —
+  converts and audio strips are counted separately.
+- **test_tag_count_gray_below_target** —
+  44 keywords shows gray.
+- **test_tag_count_green_at_target** —
+  exactly 45 shows green.
+- **test_tag_count_amber_past_target_within_limit** —
+  50, the most allowed, shows amber.
+- **test_tag_count_red_and_remove_n_over_limit** —
+  52 shows red and says to remove 2.
 - **test_export_summary_lists_each_marketplace_and_date** — shows where and when a
   clip was exported.
 - **test_export_summary_empty_when_never_exported** — shows nothing for other

@@ -1,15 +1,10 @@
-"""Tests for core.presentation — pure display-string logic.
-
-Scaffold: each test names a behaviour to cover during the refactor. Remove the
-skip marker and fill in Arrange/Act/Assert as you implement each function. Build
-VideoItem instances directly (see tests/test_queue.py for the pattern) — no Qt,
-no filesystem needed except where a real file size matters.
-"""
+"""Tests for core.presentation — pure display-string logic."""
 
 from __future__ import annotations
 from pathlib import Path
 from stock_video_tool.core import presentation
-from stock_video_tool.core.models import VideoItem
+from stock_video_tool.core.models import ConvertStatus, QueueOp, VideoItem
+from stock_video_tool.core.presentation import TagCount
 
 import pytest
 
@@ -27,8 +22,6 @@ def test_is_video_false_for_non_video():
 def test_is_video_is_case_insensitive():
     assert presentation.is_video(Path("/videos/CLIP.MOV")) is True
 
-def is_video(path: Path) -> bool:
-    return path.suffix.lower() in VIDEO_SUFFIXES
 
 
 # ---- split_new_paths ----------------------------------------------------
@@ -64,97 +57,112 @@ def test_duplicate_filenames_lists_names_shared_by_more_than_one_clip():
 
 # ---- row_label ----------------------------------------------------------
 
+def _clip(**fields) -> VideoItem:
+    """An analyzed H264 clip with nothing left to mark, plus `fields`."""
+    return VideoItem(path=Path("/videos/a.mp4"), **{"codec": "h264", **fields})
+
+
 def test_row_label_shows_analyzing_before_probe():
-    """codec is None -> "<name>  [analyzing…]"."""
-    raise NotImplementedError
+    assert presentation._row_label(_clip(codec=None)) == "a.mp4  [analyzing…]"
 
 
 def test_row_label_marks_description_title_tags():
-    """description/title/tags set -> D / T / K marks."""
-    raise NotImplementedError
+    item = _clip(description="d", title="t", tags="k")
+    assert presentation._row_label(item) == "a.mp4  [D T K]"
 
 
 def test_row_label_shows_running_steps():
-    """item.running -> "⋯ <sorted steps>" mark."""
-    raise NotImplementedError
+    item = _clip(running={"titles", "description"})
+    assert presentation._row_label(item) == "a.mp4  [⋯ description/titles]"
 
 
 def test_row_label_marks_h265():
-    raise NotImplementedError
+    item = _clip(codec="hevc", has_audio=True)
+    assert presentation._row_label(item) == "a.mp4  [H265]"
 
 
 def test_row_label_marks_audio_when_not_h265():
-    raise NotImplementedError
+    assert presentation._row_label(_clip(has_audio=True)) == "a.mp4  [audio]"
 
 
-def test_row_label_shows_convert_status_glyph():
-    """QUEUED/CONVERTING/DONE/FAILED each render their glyph."""
-    raise NotImplementedError
+@pytest.mark.parametrize("status, glyph", [
+    (ConvertStatus.QUEUED, "⏳"),
+    (ConvertStatus.CONVERTING, "⚙ processing"),
+    (ConvertStatus.DONE, "✓"),
+    (ConvertStatus.FAILED, "✗ failed"),
+])
+def test_row_label_shows_convert_status_glyph(status, glyph):
+    assert presentation._row_label(_clip(convert_status=status)) == f"a.mp4  [{glyph}]"
 
 
 def test_row_label_plain_name_when_no_marks():
-    raise NotImplementedError
+    assert presentation._row_label(_clip()) == "a.mp4"
 
 
 # ---- queue_summary ------------------------------------------------------
 
 def test_queue_summary_empty_when_nothing_queued():
-    raise NotImplementedError
+    finished = _clip(queue_op=QueueOp.CONVERT, convert_status=ConvertStatus.DONE)
+    assert presentation.queue_summary([finished]) == "Empty"
 
 
 def test_queue_summary_counts_converts_and_strips():
-    raise NotImplementedError
+    operations = [QueueOp.CONVERT, QueueOp.CONVERT, QueueOp.STRIP_AUDIO]
+    items = [_clip(queue_op=op, convert_status=ConvertStatus.QUEUED) for op in operations]
+    assert presentation.queue_summary(items) == "2 convert, 1 strip audio"
 
 
 # ---- tag_count_display --------------------------------------------------
 
+def _keywords(count: int) -> str:
+    return ", ".join(f"keyword{n}" for n in range(count))
+
+
 def test_tag_count_gray_below_target():
-    raise NotImplementedError
+    assert presentation.tag_count_display(_keywords(44)) == TagCount("44 / 45", "gray")
 
 
 def test_tag_count_green_at_target():
-    raise NotImplementedError
+    assert presentation.tag_count_display(_keywords(45)) == TagCount("45 / 45", "#2e7d32")
 
 
 def test_tag_count_amber_past_target_within_limit():
-    raise NotImplementedError
+    assert presentation.tag_count_display(_keywords(50)) == TagCount("50 / 45", "#f9a825")
 
 
 def test_tag_count_red_and_remove_n_over_limit():
-    raise NotImplementedError
+    assert presentation.tag_count_display(_keywords(52)) == TagCount(
+        "52 / 45 — remove 2 (max 50)", "#c62828"
+    )
 
 
 # ---- export tracking & list filter ----------------------------------------
 
-def _filter_clip(**fields) -> VideoItem:
-    return VideoItem(path=Path("/videos/a.mp4"), **fields)
-
-
 def test_export_summary_lists_each_marketplace_and_date():
-    item = _filter_clip(exported={"Shutterstock": "2026-02-01", "Envato": "2026-01-31"})
+    item = _clip(exported={"Shutterstock": "2026-02-01", "Envato": "2026-01-31"})
     assert presentation.export_summary(item) == (
         "Exported: Envato 2026-01-31, Shutterstock 2026-02-01"
     )
 
 
 def test_export_summary_empty_when_never_exported():
-    assert presentation.export_summary(_filter_clip()) == ""
+    assert presentation.export_summary(_clip()) == ""
 
 
 def test_needs_metadata_filter_matches_an_incomplete_clip():
-    item = _filter_clip(title="T")
+    item = _clip(title="T")
     assert presentation.matches_filter(item, presentation.FILTER_NEEDS_METADATA, "Envato")
 
 
 def test_needs_processing_filter_hides_a_converted_clip():
-    item = _filter_clip(codec="hevc", output_path=Path("/videos/converted/a.mov"))
+    item = _clip(codec="hevc", output_path=Path("/videos/converted/a.mov"))
     assert not presentation.matches_filter(
         item, presentation.FILTER_NEEDS_PROCESSING, "Envato"
     )
 
 
 def test_not_exported_filter_is_per_marketplace():
-    item = _filter_clip(exported={"Envato": "2026-01-31"})
+    item = _clip(exported={"Envato": "2026-01-31"})
     assert presentation.matches_filter(
         item, presentation.FILTER_NOT_EXPORTED, "Shutterstock"
     )
